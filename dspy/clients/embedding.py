@@ -1,9 +1,9 @@
 from typing import Any, Callable
 
-import litellm
 import numpy as np
 
 from dspy.clients.cache import request_cache
+from dspy.clients.providers import get_provider_client
 
 
 class Embedder:
@@ -11,11 +11,11 @@ class Embedder:
 
     The class for computing embeddings for text inputs. This class provides a unified interface for both:
 
-    1. Hosted embedding models (e.g. OpenAI's text-embedding-3-small) via litellm integration
+    1. Hosted embedding models (e.g. OpenAI's text-embedding-3-small) via provider SDK integration
     2. Custom embedding functions that you provide
 
     For hosted models, simply pass the model name as a string (e.g., "openai/text-embedding-3-small"). The class will use
-    litellm to handle the API calls and caching.
+    the provider SDK to handle the API calls and caching.
 
     For custom embedding models, pass a callable function that:
     - Takes a list of strings as input.
@@ -26,7 +26,7 @@ class Embedder:
 
     Args:
         model: The embedding model to use. This can be either a string (representing the name of the hosted embedding
-            model, must be an embedding model supported by litellm) or a callable that represents a custom embedding
+            model, must be an embedding model supported by the provider) or a callable that represents a custom embedding
             model.
         batch_size (int, optional): The default batch size for processing inputs in batches. Defaults to 200.
         caching (bool, optional): Whether to cache the embedding response when using a hosted model. Defaults to True.
@@ -149,8 +149,8 @@ class Embedder:
 
 def _compute_embeddings(model, batch_inputs, caching=False, **kwargs):
     if isinstance(model, str):
-        caching = caching and litellm.cache is not None
-        embedding_response = litellm.embedding(model=model, input=batch_inputs, caching=caching, **kwargs)
+        provider_client = get_provider_client(model)
+        embedding_response = provider_client.embedding(model=model, input=batch_inputs, **kwargs)
         return [data["embedding"] for data in embedding_response.data]
     elif callable(model):
         return model(batch_inputs, **kwargs)
@@ -165,8 +165,8 @@ def _cached_compute_embeddings(model, batch_inputs, caching=True, **kwargs):
 
 async def _acompute_embeddings(model, batch_inputs, caching=False, **kwargs):
     if isinstance(model, str):
-        caching = caching and litellm.cache is not None
-        embedding_response = await litellm.aembedding(model=model, input=batch_inputs, caching=caching, **kwargs)
+        provider_client = get_provider_client(model)
+        embedding_response = await provider_client.aembedding(model=model, input=batch_inputs, **kwargs)
         return [data["embedding"] for data in embedding_response.data]
     elif callable(model):
         return model(batch_inputs, **kwargs)

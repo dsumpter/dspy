@@ -213,7 +213,7 @@ class BaseLM:
             if hasattr(c, "message") and getattr(c.message, "tool_calls", None):
                 output["tool_calls"] = c.message.tool_calls
 
-            # Extract citations from LiteLLM response if available
+            # Extract citations from provider response if available
             citations = self._extract_citations_from_response(c)
             if citations:
                 output["citations"] = citations
@@ -226,8 +226,7 @@ class BaseLM:
         return outputs
 
     def _extract_citations_from_response(self, choice):
-        """Extract citations from LiteLLM response if available.
-        Reference: https://docs.litellm.ai/docs/providers/anthropic#beta-citations-api
+        """Extract citations from provider response if available.
 
         Args:
             choice: The choice object from response.choices

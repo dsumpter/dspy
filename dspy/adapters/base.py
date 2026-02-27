@@ -2,7 +2,6 @@ import logging
 from typing import TYPE_CHECKING, Any, get_origin
 
 import json_repair
-import litellm
 
 from dspy.adapters.types import History, Type
 from dspy.adapters.types.base_type import split_message_content_for_custom_types
@@ -83,15 +82,17 @@ class Adapter:
                     "input field with type `list[dspy.Tool]`."
                 )
 
-            if tool_call_output_field_name and litellm.supports_function_calling(model=lm.model):
+            from dspy.clients.model_capabilities import supports_function_calling
+
+            if tool_call_output_field_name and supports_function_calling(model=lm.model):
                 tools = inputs[tool_call_input_field_name]
                 tools = tools if isinstance(tools, list) else [tools]
 
-                litellm_tools = []
+                formatted_tools = []
                 for tool in tools:
-                    litellm_tools.append(tool.format_as_litellm_function_call())
+                    formatted_tools.append(tool.format_as_openai_function_call())
 
-                lm_kwargs["tools"] = litellm_tools
+                lm_kwargs["tools"] = formatted_tools
 
                 signature_for_native_function_calling = signature.delete(tool_call_output_field_name)
                 signature_for_native_function_calling = signature_for_native_function_calling.delete(

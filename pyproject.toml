@@ -21,14 +21,13 @@ classifiers = [
     "Programming Language :: Python :: 3"
 ]
 dependencies = [
-    "openai>=0.28.1",
+    "openai>=1.0.0",
     "regex>=2023.10.3",
     "orjson>=3.9.0",
     "tqdm>=4.66.1",
     "requests>=2.31.0",
     "optuna>=3.4.0",
     "pydantic>=2.0",
-    "litellm>=1.64.0",
     "diskcache>=5.6.0",
     "json-repair>=0.54.2",
     "tenacity>=8.2.3",
@@ -43,6 +42,8 @@ dependencies = [
 
 [project.optional-dependencies]
 anthropic = ["anthropic>=0.18.0,<1.0.0"]
+google = ["google-genai>=1.5.0"]
+litellm = ["litellm>=1.64.0"]
 weaviate = ["weaviate-client~=4.5.4"]
 mcp = ["mcp; python_version >= '3.10'"]
 langchain = ["langchain_core"]
@@ -55,8 +56,6 @@ dev = [
     "pillow>=10.1.0",
     "datamodel_code_generator>=0.26.3",
     "build>=1.0.3",
-    "litellm>=1.64.0; sys_platform == 'win32' or python_version == '3.14'",
-    "litellm[proxy]>=1.64.0; sys_platform != 'win32' and python_version < '3.14'",  # Remove 3.14 condition once uvloop supports
 ]
 test_extras = [
     "mcp; python_version >= '3.10'",
@@ -109,12 +108,7 @@ exclude_lines = [
 ]
 
 [tool.pytest.ini_options]
-filterwarnings = [
-    # litellm uses deprecated pydantic config classes sometimes.
-    # The issue has been fixed repeatedly, but still keeps showing up.
-    # For examples, see litellm PRs #6903, #7300, #8096, #9372, and #12528.
-    "ignore:.+class-based `config` is deprecated, use ConfigDict:DeprecationWarning",
-]
+filterwarnings = []
 
 [tool.ruff]
 include = ["dspy/**/*.py", "tests/**/*.py"]
