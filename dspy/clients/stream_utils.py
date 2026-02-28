@@ -24,11 +24,12 @@ class StreamChunk:
     def json(self):
         if hasattr(self._raw, "model_dump_json"):
             return self._raw.model_dump_json()
-        elif hasattr(self._raw, "json"):
-            return self._raw.json()
         import json
 
-        return json.dumps({"choices": [{"delta": {"content": ""}}]})
+        content = ""
+        if self._raw.choices:
+            content = getattr(self._raw.choices[0].delta, "content", "") or ""
+        return json.dumps({"choices": [{"delta": {"content": content}}]})
 
     def __getattr__(self, name):
         if name.startswith("_") or name in ("predict_id",):

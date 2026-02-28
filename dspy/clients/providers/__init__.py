@@ -4,26 +4,8 @@ Auto-detects the provider from a model string (e.g., 'openai/gpt-4o')
 and returns the appropriate provider client.
 """
 
-import importlib.util
-from functools import lru_cache
-
 from dspy.clients.providers.base import BaseLLMProvider
-from dspy.clients.providers.openai_client import OpenAILLMProvider
-
-# Providers that use OpenAI-compatible APIs (same SDK, different base_url)
-_OPENAI_COMPATIBLE_PROVIDERS = {
-    "openai",
-    "azure",
-    "azure_ai",
-    "groq",
-    "together",
-    "together_ai",
-    "fireworks",
-    "fireworks_ai",
-    "deepseek",
-    "openrouter",
-    "ollama",
-}
+from dspy.clients.providers.openai_client import OPENAI_COMPATIBLE_PROVIDERS, OpenAILLMProvider
 
 
 def _detect_provider(model: str) -> str:
@@ -54,7 +36,7 @@ def get_provider_client(model: str) -> BaseLLMProvider:
     """
     provider = _detect_provider(model)
 
-    if provider in _OPENAI_COMPATIBLE_PROVIDERS:
+    if provider in OPENAI_COMPATIBLE_PROVIDERS:
         return OpenAILLMProvider(provider=provider)
 
     if provider == "anthropic":
@@ -62,14 +44,7 @@ def get_provider_client(model: str) -> BaseLLMProvider:
 
         return AnthropicLLMProvider()
 
-    if provider in ("google", "gemini", "vertex_ai"):
-        # Google provider - check if google-genai is available, otherwise try OpenAI-compatible
-        if importlib.util.find_spec("google.genai") is not None:
-            # TODO: Implement Google GenAI provider
-            pass
-        # Fall back to OpenAI-compatible (many Google models support this)
-        return OpenAILLMProvider(provider=provider)
-
+    # TODO: Implement native Google GenAI provider (google, gemini, vertex_ai)
     # Default: try OpenAI-compatible for unknown providers
     return OpenAILLMProvider(provider=provider)
 

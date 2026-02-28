@@ -3,7 +3,9 @@
 This is an optional provider - requires `pip install anthropic` or `pip install dspy[anthropic]`.
 """
 
+import json
 import os
+import types
 from typing import Any, AsyncIterator
 
 from dspy.clients.exceptions import ContextWindowExceededError
@@ -73,14 +75,13 @@ def _convert_anthropic_response(response) -> _CompletionResponse:
                     "type": "function",
                     "function": {
                         "name": block.name,
-                        "arguments": __import__("json").dumps(block.input),
+                        "arguments": json.dumps(block.input),
                     },
                 }
             )
 
     content = "".join(content_parts) if content_parts else None
 
-    # Map Anthropic stop reasons to OpenAI finish reasons
     finish_reason_map = {
         "end_turn": "stop",
         "max_tokens": "length",
@@ -104,7 +105,7 @@ def _convert_anthropic_response(response) -> _CompletionResponse:
                 message=_Message(
                     role="assistant",
                     content=content,
-                    tool_calls=tool_calls if tool_calls else None,
+                    tool_calls=tool_calls or None,
                     reasoning_content=reasoning_content,
                 ),
                 finish_reason=finish_reason,
@@ -114,42 +115,37 @@ def _convert_anthropic_response(response) -> _CompletionResponse:
     )
 
 
+# Kwargs that map to a different Anthropic parameter name
+_KWARG_RENAMES = {
+    "max_completion_tokens": "max_tokens",
+    "stop": "stop_sequences",
+}
+
+# Kwargs silently dropped (not supported or handled elsewhere)
+_KWARG_IGNORE = {
+    "n", "response_format", "stream_options", "reasoning_effort",
+    "seed", "logprobs", "frequency_penalty", "presence_penalty",
+}
+
+
 def _translate_kwargs_for_anthropic(kwargs: dict) -> dict:
     """Translate OpenAI-style kwargs to Anthropic format."""
     translated = {}
 
     for key, value in kwargs.items():
-        if key == "max_tokens":
-            translated["max_tokens"] = value
-        elif key == "max_completion_tokens":
-            translated["max_tokens"] = value
-        elif key == "temperature":
-            if value is not None:
-                translated["temperature"] = value
-        elif key == "top_p":
-            if value is not None:
-                translated["top_p"] = value
-        elif key == "stop":
-            if value is not None:
-                translated["stop_sequences"] = value if isinstance(value, list) else [value]
+        if key in _KWARG_IGNORE:
+            continue
+        if value is None and key in ("temperature", "top_p"):
+            continue
+        if key == "stop" and value is not None:
+            translated["stop_sequences"] = value if isinstance(value, list) else [value]
         elif key == "tools":
             translated["tools"] = _convert_tools_to_anthropic(value)
-        elif key == "stream":
-            translated["stream"] = value
-        elif key == "n":
-            pass  # Anthropic doesn't support n>1
-        elif key == "response_format":
-            pass  # Handled differently for Anthropic
-        elif key == "stream_options":
-            pass  # Not applicable
-        elif key == "reasoning_effort":
-            pass  # Handled separately
-        elif key in ("seed", "logprobs", "frequency_penalty", "presence_penalty"):
-            pass  # Not supported by Anthropic
+        elif key in _KWARG_RENAMES:
+            translated[_KWARG_RENAMES[key]] = value
         else:
             translated[key] = value
 
-    # Ensure max_tokens is set (Anthropic requires it)
     if "max_tokens" not in translated:
         translated["max_tokens"] = 4096
 
@@ -172,29 +168,56 @@ def _convert_tools_to_anthropic(openai_tools: list[dict]) -> list[dict]:
     return anthropic_tools
 
 
+def _make_openai_chunk(delta_text):
+    """Create a minimal OpenAI-compatible stream chunk from a text delta."""
+    return types.SimpleNamespace(
+        id=None,
+        model=None,
+        choices=[types.SimpleNamespace(
+            delta=types.SimpleNamespace(
+                content=delta_text,
+                role=None,
+                tool_calls=None,
+                reasoning_content=None,
+            ),
+            finish_reason=None,
+        )],
+    )
+
+
 class AnthropicLLMProvider(BaseLLMProvider):
     """Provider client for Anthropic Claude models using the native anthropic SDK."""
 
     def _strip_provider_prefix(self, model: str) -> str:
         if model.startswith("anthropic/"):
-            return model[len("anthropic/") :]
+            return model[len("anthropic/"):]
         return model
 
-    def _create_client(self, api_key=None, is_async=False):
+    def _create_client(self, api_key=None, base_url=None, is_async=False):
         anthropic = _require_anthropic()
         key = api_key or os.environ.get("ANTHROPIC_API_KEY")
+        client_kwargs = {"api_key": key}
+        if base_url:
+            client_kwargs["base_url"] = base_url
         if is_async:
-            return anthropic.AsyncAnthropic(api_key=key)
-        return anthropic.Anthropic(api_key=key)
+            return anthropic.AsyncAnthropic(**client_kwargs)
+        return anthropic.Anthropic(**client_kwargs)
+
+    def _extract_client_kwargs(self, kwargs: dict) -> tuple[dict, dict]:
+        """Extract client-level kwargs from request kwargs.
+
+        Returns (client_kwargs, request_kwargs) tuple.
+        """
+        request_kwargs = dict(kwargs)
+        api_key = request_kwargs.pop("api_key", None)
+        base_url = request_kwargs.pop("api_base", None) or request_kwargs.pop("base_url", None)
+        return {"api_key": api_key, "base_url": base_url}, request_kwargs
 
     def completion(self, model, messages, num_retries=3, headers=None, **kwargs):
         anthropic = _require_anthropic()
-        request_kwargs = dict(kwargs)
-        api_key = request_kwargs.pop("api_key", None)
-        request_kwargs.pop("api_base", None)
-        request_kwargs.pop("base_url", None)
+        client_kwargs, request_kwargs = self._extract_client_kwargs(kwargs)
 
-        client = self._create_client(api_key=api_key)
+        client = self._create_client(**client_kwargs)
         model_name = self._strip_provider_prefix(model)
         system, anthropic_messages = _convert_messages_to_anthropic(messages)
         translated = _translate_kwargs_for_anthropic(request_kwargs)
@@ -213,12 +236,9 @@ class AnthropicLLMProvider(BaseLLMProvider):
 
     async def acompletion(self, model, messages, num_retries=3, headers=None, **kwargs):
         anthropic = _require_anthropic()
-        request_kwargs = dict(kwargs)
-        api_key = request_kwargs.pop("api_key", None)
-        request_kwargs.pop("api_base", None)
-        request_kwargs.pop("base_url", None)
+        client_kwargs, request_kwargs = self._extract_client_kwargs(kwargs)
 
-        client = self._create_client(api_key=api_key, is_async=True)
+        client = self._create_client(**client_kwargs, is_async=True)
         model_name = self._strip_provider_prefix(model)
         system, anthropic_messages = _convert_messages_to_anthropic(messages)
         translated = _translate_kwargs_for_anthropic(request_kwargs)
@@ -236,7 +256,6 @@ class AnthropicLLMProvider(BaseLLMProvider):
             raise
 
     def text_completion(self, model, prompt, num_retries=3, headers=None, **kwargs):
-        # Anthropic doesn't have a text completion API, use chat completion
         messages = [{"role": "user", "content": prompt}]
         return self.completion(model, messages, num_retries=num_retries, headers=headers, **kwargs)
 
@@ -258,15 +277,10 @@ class AnthropicLLMProvider(BaseLLMProvider):
 
     async def astream_completion(self, model, messages, headers=None, **kwargs) -> AsyncIterator:
         anthropic = _require_anthropic()
-        from dspy.clients.stream_utils import StreamChunk
-
-        request_kwargs = dict(kwargs)
-        api_key = request_kwargs.pop("api_key", None)
-        request_kwargs.pop("api_base", None)
-        request_kwargs.pop("base_url", None)
+        client_kwargs, request_kwargs = self._extract_client_kwargs(kwargs)
         request_kwargs.pop("stream", None)
 
-        client = self._create_client(api_key=api_key, is_async=True)
+        client = self._create_client(**client_kwargs, is_async=True)
         model_name = self._strip_provider_prefix(model)
         system, anthropic_messages = _convert_messages_to_anthropic(messages)
         translated = _translate_kwargs_for_anthropic(request_kwargs)
@@ -279,6 +293,4 @@ class AnthropicLLMProvider(BaseLLMProvider):
             async for event in stream:
                 if hasattr(event, "type") and event.type == "content_block_delta":
                     if hasattr(event.delta, "text"):
-                        # Convert to OpenAI-compatible stream chunk format
-                        chunk = _AnthropicStreamChunk(delta_text=event.delta.text)
-                        yield chunk
+                        yield _make_openai_chunk(event.delta.text)

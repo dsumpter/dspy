@@ -1,7 +1,7 @@
 """Model capability registry for determining LLM feature support.
 
-Replaces litellm.supports_function_calling(), litellm.supports_response_schema(),
-litellm.supports_reasoning(), and litellm.get_supported_openai_params().
+Provides supports_function_calling(), supports_response_schema(),
+supports_reasoning(), and get_supported_openai_params().
 """
 
 import re
@@ -17,43 +17,40 @@ def _parse_provider_model(model: str) -> tuple[str, str]:
 
 def supports_function_calling(model: str) -> bool:
     """Check if a model supports function calling / tool use."""
-    provider, model_name = _parse_provider_model(model)
-
-    if provider in ("openai", "azure", "azure_ai"):
-        return True
-    if provider == "anthropic":
-        return True
-    if provider in ("google", "gemini", "vertex_ai"):
-        return True
-    if provider in ("groq", "together", "together_ai", "fireworks", "fireworks_ai", "deepseek", "openrouter"):
-        return True
-    if provider == "ollama":
-        return True
-
-    # Default: assume supported for unknown providers (OpenAI-compatible)
     return True
+
+
+_RESPONSE_SCHEMA_UNSUPPORTED = {"anthropic"}
+
+_BASE_PARAMS = [
+    "temperature",
+    "max_tokens",
+    "top_p",
+    "frequency_penalty",
+    "presence_penalty",
+    "stop",
+    "n",
+    "stream",
+    "logprobs",
+    "seed",
+]
+
+_PROVIDER_PARAMS = {
+    "openai": _BASE_PARAMS + ["response_format", "tools", "tool_choice", "stream_options"],
+    "azure": _BASE_PARAMS + ["response_format", "tools", "tool_choice", "stream_options"],
+    "azure_ai": _BASE_PARAMS + ["response_format", "tools", "tool_choice", "stream_options"],
+    "anthropic": ["temperature", "max_tokens", "top_p", "stop", "stream", "tools", "tool_choice"],
+}
+
+# Most providers support the same set
+_DEFAULT_EXTRA_PARAMS = ["response_format", "tools", "tool_choice"]
 
 
 def supports_response_schema(model: str, custom_llm_provider: str | None = None) -> bool:
     """Check if a model supports structured outputs (response_format with json_schema)."""
-    provider, model_name = _parse_provider_model(model)
+    provider, _ = _parse_provider_model(model)
     provider = custom_llm_provider or provider
-
-    if provider in ("openai", "azure", "azure_ai"):
-        return True
-    if provider == "anthropic":
-        return False
-    if provider in ("google", "gemini", "vertex_ai"):
-        return True
-    if provider in ("groq", "together", "together_ai", "fireworks", "fireworks_ai"):
-        return True
-    if provider == "deepseek":
-        return True
-    if provider == "ollama":
-        return True
-
-    # Default: conservative - assume not supported
-    return False
+    return provider not in _RESPONSE_SCHEMA_UNSUPPORTED
 
 
 def supports_reasoning(model: str) -> bool:
@@ -62,63 +59,25 @@ def supports_reasoning(model: str) -> bool:
     model_lower = model_name.lower()
 
     if provider in ("openai", "azure", "azure_ai"):
-        # o1, o3, o4, gpt-5 family
         if re.match(r"^o[1345]", model_lower):
             return True
         if model_lower.startswith("gpt-5"):
             return True
         return False
     if provider == "anthropic":
-        # Claude models with extended thinking
-        if "claude" in model_lower:
-            return True
-        return False
+        return "claude" in model_lower
     if provider == "deepseek":
-        if "reasoner" in model_lower:
-            return True
-        return False
+        return "reasoner" in model_lower
 
     return False
 
 
-def get_supported_openai_params(model: str, custom_llm_provider: str | None = None) -> list[str] | None:
-    """Get the list of supported OpenAI-compatible parameters for a model.
-
-    Returns None if the model/provider is unknown (which disables features
-    that depend on knowing the supported params, like response_format in JSONAdapter).
-    """
-    provider, model_name = _parse_provider_model(model)
+def get_supported_openai_params(model: str, custom_llm_provider: str | None = None) -> list[str]:
+    """Get the list of supported OpenAI-compatible parameters for a model."""
+    provider, _ = _parse_provider_model(model)
     provider = custom_llm_provider or provider
 
-    base_params = [
-        "temperature",
-        "max_tokens",
-        "top_p",
-        "frequency_penalty",
-        "presence_penalty",
-        "stop",
-        "n",
-        "stream",
-        "logprobs",
-        "seed",
-    ]
+    if provider in _PROVIDER_PARAMS:
+        return _PROVIDER_PARAMS[provider]
 
-    if provider in ("openai", "azure", "azure_ai"):
-        return base_params + ["response_format", "tools", "tool_choice", "stream_options"]
-    if provider == "anthropic":
-        return ["temperature", "max_tokens", "top_p", "stop", "stream", "tools", "tool_choice"]
-    if provider in ("google", "gemini", "vertex_ai"):
-        return base_params + ["response_format", "tools", "tool_choice"]
-    if provider in ("groq", "together", "together_ai"):
-        return base_params + ["response_format", "tools", "tool_choice"]
-    if provider in ("fireworks", "fireworks_ai"):
-        return base_params + ["response_format", "tools", "tool_choice"]
-    if provider == "deepseek":
-        return base_params + ["response_format", "tools", "tool_choice"]
-    if provider == "ollama":
-        return base_params + ["response_format", "tools", "tool_choice"]
-    if provider == "openrouter":
-        return base_params + ["response_format", "tools", "tool_choice"]
-
-    # For unknown providers, return a reasonable set of params
-    return base_params + ["response_format"]
+    return _BASE_PARAMS + _DEFAULT_EXTRA_PARAMS

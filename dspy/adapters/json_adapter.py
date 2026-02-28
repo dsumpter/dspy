@@ -49,7 +49,7 @@ class JSONAdapter(ChatAdapter):
         provider = lm.model.split("/", 1)[0] or "openai"
         params = get_supported_openai_params(model=lm.model, custom_llm_provider=provider)
 
-        if not params or "response_format" not in params:
+        if "response_format" not in params:
             return call_fn(lm, lm_kwargs, signature, demos, inputs)
 
         has_tool_calls = any(field.annotation == ToolCalls for field in signature.output_fields.values())

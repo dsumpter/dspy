@@ -6,7 +6,7 @@ Handles OpenAI models and any OpenAI-compatible API endpoints
 
 import os
 import threading
-from typing import Any, AsyncIterator, Iterator
+from typing import AsyncIterator
 
 import openai
 
@@ -37,6 +37,9 @@ _PROVIDER_API_KEY_ENV = {
     "openrouter": "OPENROUTER_API_KEY",
     "ollama": None,  # Ollama doesn't need an API key
 }
+
+# All providers handled by this client (base URLs + those with no custom URL)
+OPENAI_COMPATIBLE_PROVIDERS = set(_PROVIDER_BASE_URLS.keys()) | {"openai", "azure", "azure_ai"}
 
 # Client cache to avoid recreating clients per request
 _client_cache: dict[tuple, openai.OpenAI | openai.AsyncOpenAI] = {}
@@ -113,14 +116,7 @@ class OpenAILLMProvider(BaseLLMProvider):
             return model
 
         parts = model.split("/", 1)
-        provider_prefix = parts[0].lower()
-
-        # If the prefix matches a known provider, strip it
-        known_providers = {
-            "openai", "azure", "azure_ai", "groq", "together", "together_ai",
-            "fireworks", "fireworks_ai", "deepseek", "openrouter", "ollama",
-        }
-        if provider_prefix in known_providers:
+        if parts[0].lower() in OPENAI_COMPATIBLE_PROVIDERS:
             return parts[1]
         return model
 
@@ -185,27 +181,17 @@ class OpenAILLMProvider(BaseLLMProvider):
             _wrap_openai_error(e)
 
     def embedding(self, model, input, **kwargs):
-        request_kwargs = dict(kwargs)
-        api_key = request_kwargs.pop("api_key", None)
-        api_base = request_kwargs.pop("api_base", None) or request_kwargs.pop("base_url", None)
-        base_url = api_base or self._base_url
+        client_kwargs, request_kwargs = self._resolve_client_kwargs(kwargs)
         request_kwargs.pop("caching", None)
-
-        client = _get_client(api_key=api_key, base_url=base_url, is_async=False)
+        client = _get_client(**client_kwargs, is_async=False)
         model_name = self._strip_provider_prefix(model)
-
         return client.embeddings.create(model=model_name, input=input, **request_kwargs)
 
     async def aembedding(self, model, input, **kwargs):
-        request_kwargs = dict(kwargs)
-        api_key = request_kwargs.pop("api_key", None)
-        api_base = request_kwargs.pop("api_base", None) or request_kwargs.pop("base_url", None)
-        base_url = api_base or self._base_url
+        client_kwargs, request_kwargs = self._resolve_client_kwargs(kwargs)
         request_kwargs.pop("caching", None)
-
-        client = _get_client(api_key=api_key, base_url=base_url, is_async=True)
+        client = _get_client(**client_kwargs, is_async=True)
         model_name = self._strip_provider_prefix(model)
-
         return await client.embeddings.create(model=model_name, input=input, **request_kwargs)
 
     def responses(self, model, num_retries=3, headers=None, **kwargs):

@@ -234,13 +234,13 @@ class BaseLM:
         Returns:
             A list of citation dictionaries or None if no citations found
         """
-        try:
-            # Check for citations in LiteLLM provider_specific_fields
-            citations_data = choice.message.provider_specific_fields.get("citations")
-            if isinstance(citations_data, list):
-                return [citation for citations in citations_data for citation in citations]
-        except Exception:
+        provider_fields = getattr(choice.message, "provider_specific_fields", None)
+        if not provider_fields:
             return None
+        citations_data = provider_fields.get("citations")
+        if isinstance(citations_data, list):
+            return [citation for citations in citations_data for citation in citations]
+        return None
 
     def _process_response(self, response):
         """Process the response of OpenAI Response API and extract outputs.
