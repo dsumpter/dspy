@@ -3,7 +3,7 @@ from unittest import mock
 
 import pydantic
 import pytest
-from litellm.utils import ChatCompletionMessageToolCall, Choices, Function, Message, ModelResponse
+from tests.test_utils.mock_lm_types import ChatCompletionMessageToolCall, Choices, Function, Message, ModelResponse
 
 import dspy
 from dspy.experimental import Citations
@@ -71,7 +71,7 @@ def test_chat_adapter_quotes_literals_as_expected(
 
     dspy.configure(lm=dspy.LM(model="openai/gpt-4o"), adapter=dspy.ChatAdapter())
 
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         program(input_text=input_value)
 
     mock_completion.assert_called_once()
@@ -125,7 +125,7 @@ def test_chat_adapter_with_pydantic_models():
     dspy.configure(lm=dspy.LM(model="openai/gpt-4o"), adapter=dspy.ChatAdapter())
     program = dspy.Predict(TestSignature)
 
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         program(
             owner=PetOwner(name="John", num_pets=5, dogs=DogClass(dog_breeds=["labrador", "chihuahua"], num_dogs=2)),
             question="How many non-dog pets does John have?",
@@ -161,7 +161,7 @@ def test_chat_adapter_signature_information():
     dspy.configure(lm=dspy.LM(model="openai/gpt-4o"), adapter=dspy.ChatAdapter())
     program = dspy.Predict(TestSignature)
 
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         program(input1="Test", input2=11)
 
     mock_completion.assert_called_once()
@@ -384,7 +384,7 @@ def test_chat_adapter_with_code():
         code: dspy.Code = dspy.OutputField()
 
     adapter = dspy.ChatAdapter()
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[Choices(message=Message(content='[[ ## code ## ]]\nprint("Hello, world!")'))],
             model="openai/gpt-4o-mini",
@@ -458,7 +458,7 @@ def test_chat_adapter_fallback_to_json_adapter_on_exception():
     signature = dspy.make_signature("question->answer")
     adapter = dspy.ChatAdapter()
 
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         # Mock returning a response compatible with JSONAdapter but not ChatAdapter
         mock_completion.return_value = ModelResponse(
             choices=[Choices(message=Message(content="{'answer': 'Paris'}"))],
@@ -480,7 +480,7 @@ def test_chat_adapter_respects_use_json_adapter_fallback_flag():
     signature = dspy.make_signature("question->answer")
     adapter = dspy.ChatAdapter(use_json_adapter_fallback=False)
 
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[Choices(message=Message(content="nonsense"))],
             model="openai/gpt-4o-mini",
@@ -499,7 +499,7 @@ async def test_chat_adapter_fallback_to_json_adapter_on_exception_async():
     signature = dspy.make_signature("question->answer")
     adapter = dspy.ChatAdapter()
 
-    with mock.patch("litellm.acompletion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion") as mock_completion:
         # Mock returning a response compatible with JSONAdapter but not ChatAdapter
         mock_completion.return_value = ModelResponse(
             choices=[Choices(message=Message(content="{'answer': 'Paris'}"))],
@@ -532,7 +532,7 @@ def test_chat_adapter_toolcalls_native_function_calling():
     adapter = dspy.JSONAdapter(use_native_function_calling=True)
 
     # Case 1: Tool calls are present in the response, while content is None.
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[
                 Choices(
@@ -568,7 +568,7 @@ def test_chat_adapter_toolcalls_native_function_calling():
         assert result[0]["answer"] is None
 
     # Case 2: Tool calls are not present in the response, while content is present.
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[Choices(message=Message(content="{'answer': 'Paris'}"))],
             model="openai/gpt-4o-mini",
@@ -597,7 +597,7 @@ def test_chat_adapter_toolcalls_vague_match():
 
     adapter = dspy.ChatAdapter()
 
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         # Case 1: tool_calls field is a list of dicts
         mock_completion.return_value = ModelResponse(
             choices=[
@@ -620,7 +620,7 @@ def test_chat_adapter_toolcalls_vague_match():
             tool_calls=[dspy.ToolCalls.ToolCall(name="get_weather", args={"city": "Paris"})]
         )
 
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         # Case 2: tool_calls field is a single dict with "name" and "args" keys
         mock_completion.return_value = ModelResponse(
             choices=[
@@ -652,18 +652,19 @@ def test_chat_adapter_native_reasoning():
 
     adapter = dspy.ChatAdapter()
 
-    with mock.patch("litellm.completion") as mock_completion:
-        mock_completion.return_value = ModelResponse(
-            choices=[
-                Choices(
-                    message=Message(
-                        content="[[ ## answer ## ]]\nParis\n[[ ## completion ## ]]",
-                        reasoning_content="Step-by-step thinking about the capital of France",
-                    ),
-                )
-            ],
-            model="anthropic/claude-3-7-sonnet-20250219",
-        )
+    mock_provider = mock.Mock()
+    mock_provider.completion.return_value = ModelResponse(
+        choices=[
+            Choices(
+                message=Message(
+                    content="[[ ## answer ## ]]\nParis\n[[ ## completion ## ]]",
+                    reasoning_content="Step-by-step thinking about the capital of France",
+                ),
+            )
+        ],
+        model="anthropic/claude-3-7-sonnet-20250219",
+    )
+    with mock.patch("dspy.clients.lm.get_provider_client", return_value=mock_provider):
         modified_signature = adapter._call_preprocess(
             dspy.LM(model="anthropic/claude-3-7-sonnet-20250219", reasoning_effort="low", cache=False),
             {},
@@ -698,7 +699,7 @@ def test_chat_adapter_parses_float_with_underscores():
     adapter = dspy.ChatAdapter()
 
     # Simulate a response with a float number containing underscores
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[
                 Choices(message=Message(content="[[ ## score ## ]]\n{'score': 123_456.789}\n[[ ## completed ## ]]"))

@@ -1,7 +1,7 @@
 """Model capability registry for determining LLM feature support.
 
-Provides supports_function_calling(), supports_response_schema(),
-supports_reasoning(), and get_supported_openai_params().
+Provides supports_response_schema(), supports_reasoning(),
+and get_supported_openai_params().
 """
 
 import re
@@ -13,11 +13,6 @@ def _parse_provider_model(model: str) -> tuple[str, str]:
         parts = model.split("/", 1)
         return parts[0].lower(), parts[1]
     return "openai", model
-
-
-def supports_function_calling(model: str) -> bool:
-    """Check if a model supports function calling / tool use."""
-    return True
 
 
 _RESPONSE_SCHEMA_UNSUPPORTED = {"anthropic"}
@@ -41,9 +36,6 @@ _PROVIDER_PARAMS = {
     "azure_ai": _BASE_PARAMS + ["response_format", "tools", "tool_choice", "stream_options"],
     "anthropic": ["temperature", "max_tokens", "top_p", "stop", "stream", "tools", "tool_choice"],
 }
-
-# Most providers support the same set
-_DEFAULT_EXTRA_PARAMS = ["response_format", "tools", "tool_choice"]
 
 
 def supports_response_schema(model: str, custom_llm_provider: str | None = None) -> bool:
@@ -77,7 +69,4 @@ def get_supported_openai_params(model: str, custom_llm_provider: str | None = No
     provider, _ = _parse_provider_model(model)
     provider = custom_llm_provider or provider
 
-    if provider in _PROVIDER_PARAMS:
-        return _PROVIDER_PARAMS[provider]
-
-    return _BASE_PARAMS + _DEFAULT_EXTRA_PARAMS
+    return _PROVIDER_PARAMS.get(provider, [])

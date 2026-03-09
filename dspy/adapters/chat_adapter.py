@@ -2,7 +2,6 @@ import re
 import textwrap
 from typing import Any, NamedTuple
 
-from dspy.clients.exceptions import ContextWindowExceededError
 from pydantic.fields import FieldInfo
 
 from dspy.adapters.base import Adapter
@@ -13,6 +12,7 @@ from dspy.adapters.utils import (
     parse_value,
     translate_field_type,
 )
+from dspy.clients.exceptions import ContextWindowExceededError
 from dspy.clients.lm import LM
 from dspy.signatures.signature import Signature
 from dspy.utils.callback import BaseCallback

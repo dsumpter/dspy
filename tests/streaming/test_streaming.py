@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pydantic
 import pytest
 from asyncer import syncify
-from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
+from tests.test_utils.mock_lm_types import Delta, ModelResponseStream, StreamingChoices
 
 import dspy
 from dspy.adapters.types import Type
@@ -16,14 +16,30 @@ from dspy.streaming import StatusMessage, StatusMessageProvider, StreamResponse,
 
 
 @pytest.mark.anyio
-async def test_streamify_yields_expected_response_chunks(litellm_test_server):
-    api_base, _ = litellm_test_server
-    lm = dspy.LM(
-        model="openai/dspy-test-model",
-        api_base=api_base,
-        api_key="fakekey",
-        cache=True,
-    )
+async def test_streamify_yields_expected_response_chunks(monkeypatch):
+    from dspy.clients.providers.openai_client import OpenAILLMProvider
+
+    def fake_completion(self, *args, **kwargs):
+        from tests.test_utils.mock_lm_types import Choices, Message, ModelResponse
+
+        return ModelResponse(
+            choices=[Choices(message=Message(role="assistant", content='{"output_text": "Hello!"}'))],
+            usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            model="openai/dspy-test-model",
+        )
+
+    async def fake_acompletion(self, *args, **kwargs):
+        chunk = ModelResponseStream(
+            id="chatcmpl-1",
+            model="openai/dspy-test-model",
+            choices=[StreamingChoices(delta=Delta(content='{"output_text": "Hello!"}'), finish_reason="stop")],
+        )
+        yield chunk
+
+    monkeypatch.setattr(OpenAILLMProvider, "completion", fake_completion)
+    monkeypatch.setattr(OpenAILLMProvider, "acompletion", fake_acompletion)
+
+    lm = dspy.LM(model="openai/dspy-test-model", api_key="fakekey", cache=True)
     with dspy.context(lm=lm, adapter=dspy.JSONAdapter()):
 
         class TestSignature(dspy.Signature):
@@ -48,14 +64,30 @@ async def test_streamify_yields_expected_response_chunks(litellm_test_server):
 
 
 @pytest.mark.anyio
-async def test_streaming_response_yields_expected_response_chunks(litellm_test_server):
-    api_base, _ = litellm_test_server
-    lm = dspy.LM(
-        model="openai/dspy-test-model",
-        api_base=api_base,
-        api_key="fakekey",
-        cache=False,
-    )
+async def test_streaming_response_yields_expected_response_chunks(monkeypatch):
+    from dspy.clients.providers.openai_client import OpenAILLMProvider
+
+    def fake_completion(self, *args, **kwargs):
+        from tests.test_utils.mock_lm_types import Choices, Message, ModelResponse
+
+        return ModelResponse(
+            choices=[Choices(message=Message(role="assistant", content='{"output_text": "Hello!"}'))],
+            usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            model="openai/dspy-test-model",
+        )
+
+    async def fake_acompletion(self, *args, **kwargs):
+        chunk = ModelResponseStream(
+            id="chatcmpl-1",
+            model="openai/dspy-test-model",
+            choices=[StreamingChoices(delta=Delta(content='{"output_text": "Hello!"}'), finish_reason="stop")],
+        )
+        yield chunk
+
+    monkeypatch.setattr(OpenAILLMProvider, "completion", fake_completion)
+    monkeypatch.setattr(OpenAILLMProvider, "acompletion", fake_acompletion)
+
+    lm = dspy.LM(model="openai/dspy-test-model", api_key="fakekey", cache=False)
     with dspy.context(lm=lm):
 
         class TestSignature(dspy.Signature):
@@ -340,7 +372,7 @@ async def test_streaming_handles_space_correctly():
             model="gpt-4o-mini", choices=[StreamingChoices(delta=Delta(content="\n\n[[ ## completed ## ]]"))]
         )
 
-    with mock.patch("litellm.acompletion", side_effect=gpt_4o_mini_stream):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", side_effect=gpt_4o_mini_stream):
         with dspy.context(lm=dspy.LM("openai/gpt-4o-mini", cache=False), adapter=dspy.ChatAdapter()):
             output = program(question="What is the capital of France?")
             all_chunks = []
@@ -476,7 +508,7 @@ async def test_stream_listener_returns_correct_chunk_chat_adapter():
     async def completion_side_effect(*args, **kwargs):
         return stream_generators.pop(0)()  # return new async generator instance
 
-    with mock.patch("litellm.acompletion", side_effect=completion_side_effect):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", side_effect=completion_side_effect):
         program = dspy.streamify(
             MyProgram(),
             stream_listeners=[
@@ -582,7 +614,7 @@ async def test_stream_listener_returns_correct_chunk_json_adapter():
         yield ModelResponseStream(model="gpt-4o-mini", choices=[StreamingChoices(delta=Delta(content="None"))])
 
     with mock.patch(
-        "litellm.acompletion", new_callable=AsyncMock, side_effect=[gpt_4o_mini_stream_1(), gpt_4o_mini_stream_2()]
+        "dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", new_callable=AsyncMock, side_effect=[gpt_4o_mini_stream_1(), gpt_4o_mini_stream_2()]
     ):
         program = dspy.streamify(
             MyProgram(),
@@ -679,7 +711,7 @@ async def test_stream_listener_returns_correct_chunk_chat_adapter_untokenized_st
         )
         yield ModelResponseStream(model="gemini", choices=[StreamingChoices(delta=Delta(content="}\n"))])
 
-    with mock.patch("litellm.acompletion", new_callable=AsyncMock, side_effect=[gemini_stream_1(), gemini_stream_2()]):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", new_callable=AsyncMock, side_effect=[gemini_stream_1(), gemini_stream_2()]):
         program = dspy.streamify(
             MyProgram(),
             stream_listeners=[
@@ -749,7 +781,7 @@ async def test_stream_listener_missing_completion_marker_chat_adapter():
         yield ModelResponseStream(model="gpt-4o-mini", choices=[StreamingChoices(delta=Delta(content="."))])
         # NO COMPLETION MARKER
 
-    with mock.patch("litellm.acompletion", side_effect=incomplete_stream):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", side_effect=incomplete_stream):
         program = dspy.streamify(
             MyProgram(),
             stream_listeners=[
@@ -812,7 +844,7 @@ async def test_stream_listener_returns_correct_chunk_json_adapter_untokenized_st
         )
         yield ModelResponseStream(model="gemini", choices=[StreamingChoices(delta=Delta(content="}\n"))])
 
-    with mock.patch("litellm.acompletion", new_callable=AsyncMock, side_effect=[gemini_stream_1(), gemini_stream_2()]):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", new_callable=AsyncMock, side_effect=[gemini_stream_1(), gemini_stream_2()]):
         program = dspy.streamify(
             MyProgram(),
             stream_listeners=[
@@ -852,7 +884,7 @@ async def test_status_message_non_blocking():
 
     program = dspy.streamify(MyProgram(), status_message_provider=StatusMessageProvider())
 
-    with mock.patch("litellm.acompletion", new_callable=AsyncMock, side_effect=[dummy_tool]):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", new_callable=AsyncMock, side_effect=[dummy_tool]):
         with dspy.context(lm=dspy.LM("openai/gpt-4o-mini", cache=False)):
             output = program(question="why did a chicken cross the kitchen?")
             timestamps = []
@@ -880,7 +912,7 @@ async def test_status_message_non_blocking_async_program():
 
     program = dspy.streamify(MyProgram(), status_message_provider=StatusMessageProvider(), is_async_program=True)
 
-    with mock.patch("litellm.acompletion", new_callable=AsyncMock, side_effect=[dummy_tool]):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", new_callable=AsyncMock, side_effect=[dummy_tool]):
         with dspy.context(lm=dspy.LM("openai/gpt-4o-mini", cache=False)):
             output = program(question="why did a chicken cross the kitchen?")
             timestamps = []
@@ -936,7 +968,7 @@ async def test_stream_listener_allow_reuse():
     async def completion_side_effect(*args, **kwargs):
         return stream_generators.pop(0)()  # return new async generator instance
 
-    with mock.patch("litellm.acompletion", side_effect=completion_side_effect):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", side_effect=completion_side_effect):
         with dspy.context(lm=dspy.LM("openai/gpt-4o-mini", cache=False)):
             output = program(question="why did a chicken cross the kitchen?")
             all_chunks = []
@@ -995,7 +1027,7 @@ async def test_stream_listener_returns_correct_chunk_xml_adapter():
     async def completion_side_effect(*args, **kwargs):
         return stream_generators.pop(0)()
 
-    with mock.patch("litellm.acompletion", side_effect=completion_side_effect):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", side_effect=completion_side_effect):
         program = dspy.streamify(
             MyProgram(),
             stream_listeners=[
@@ -1091,7 +1123,7 @@ async def test_streaming_allows_custom_streamable_type():
         yield ModelResponseStream(model="gpt-4o-mini", choices=[StreamingChoices(delta=Delta(content=" ##"))])
         yield ModelResponseStream(model="gpt-4o-mini", choices=[StreamingChoices(delta=Delta(content=" ]]"))])
 
-    with mock.patch("litellm.acompletion", side_effect=stream):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", side_effect=stream):
         with dspy.context(
             lm=dspy.LM("openai/gpt-4o-mini", cache=False), adapter=dspy.ChatAdapter(native_response_types=[CustomType])
         ):
@@ -1171,7 +1203,7 @@ async def test_streaming_with_citations():
         yield ModelResponseStream(model="claude", choices=[StreamingChoices(delta=Delta(content=" ## ]]"))])
 
     # Mock the final response choice to include provider_specific_fields with citations
-    with mock.patch("litellm.acompletion", return_value=citation_stream()):
+    with mock.patch("dspy.clients.providers.anthropic_client.AnthropicLLMProvider.acompletion", return_value=citation_stream()):
         program = dspy.streamify(
             MyProgram(),
             stream_listeners=[
@@ -1271,7 +1303,7 @@ async def test_chat_adapter_simple_pydantic_streaming():
         ],
     )
 
-    with mock.patch("litellm.acompletion", side_effect=chat_stream):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", side_effect=chat_stream):
         with dspy.context(lm=dspy.LM("openai/gpt-4o-mini", cache=False), adapter=dspy.ChatAdapter()):
             output = program(question="Say hello")
             chunks = []
@@ -1320,7 +1352,7 @@ async def test_chat_adapter_with_generic_type_annotation():
         ],
     )
 
-    with mock.patch("litellm.acompletion", side_effect=chat_stream):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", side_effect=chat_stream):
         with dspy.context(lm=dspy.LM("openai/gpt-4o-mini", cache=False), adapter=dspy.ChatAdapter()):
             output = program(question="Say hello")
             chunks = []
@@ -1370,7 +1402,7 @@ async def test_chat_adapter_nested_pydantic_streaming():
         ],
     )
 
-    with mock.patch("litellm.acompletion", side_effect=nested_stream):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", side_effect=nested_stream):
         with dspy.context(lm=dspy.LM("openai/gpt-4o-mini", cache=False), adapter=dspy.ChatAdapter()):
             output = program(question="Generate nested response")
             chunks = []
@@ -1426,7 +1458,7 @@ async def test_chat_adapter_mixed_fields_streaming():
         ],
     )
 
-    with mock.patch("litellm.acompletion", side_effect=mixed_stream):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", side_effect=mixed_stream):
         with dspy.context(lm=dspy.LM("openai/gpt-4o-mini", cache=False), adapter=dspy.ChatAdapter()):
             output = program(question="Generate mixed response")
             summary_chunks = []
@@ -1478,7 +1510,7 @@ async def test_json_adapter_simple_pydantic_streaming():
         ],
     )
 
-    with mock.patch("litellm.acompletion", side_effect=json_stream):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", side_effect=json_stream):
         with dspy.context(lm=dspy.LM("openai/gpt-4o-mini", cache=False), adapter=dspy.JSONAdapter()):
             output = program(question="Say hello in JSON")
             chunks = []
@@ -1529,7 +1561,7 @@ async def test_json_adapter_bracket_balance_detection():
         ],
     )
 
-    with mock.patch("litellm.acompletion", side_effect=complex_json_stream):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", side_effect=complex_json_stream):
         with dspy.context(lm=dspy.LM("openai/gpt-4o-mini", cache=False), adapter=dspy.JSONAdapter()):
             output = program(question="Generate complex JSON")
             chunks = []
@@ -1582,7 +1614,7 @@ async def test_json_adapter_multiple_fields_detection():
         ],
     )
 
-    with mock.patch("litellm.acompletion", side_effect=multi_field_stream):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", side_effect=multi_field_stream):
         with dspy.context(lm=dspy.LM("openai/gpt-4o-mini", cache=False), adapter=dspy.JSONAdapter()):
             output = program(question="Generate two responses")
             first_chunks = []
@@ -1730,8 +1762,8 @@ async def test_streaming_reasoning_model():
             choices=[StreamingChoices(delta=Delta(content="!\n\n[[ ## completed ## ]]"))],
         )
 
-    with mock.patch("litellm.acompletion", side_effect=reasoning_stream):
-        with mock.patch("litellm.supports_reasoning", return_value=True):
+    with mock.patch("dspy.clients.providers.anthropic_client.AnthropicLLMProvider.acompletion", side_effect=reasoning_stream):
+        with mock.patch("dspy.clients.model_capabilities.supports_reasoning", return_value=True):
             program = dspy.streamify(
                 MyProgram(),
                 stream_listeners=[
@@ -1822,7 +1854,7 @@ async def test_stream_listener_empty_last_chunk_chat_adapter():
             choices=[StreamingChoices(delta=Delta(content="\n\n[[ ## completed ## ]]"))],
         )
 
-    with mock.patch("litellm.acompletion", side_effect=mock_stream):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", side_effect=mock_stream):
         program = dspy.streamify(
             predict,
             stream_listeners=[
@@ -1877,7 +1909,7 @@ async def test_stream_listener_empty_last_chunk_json_adapter():
         )
         yield ModelResponseStream(model="gpt-4o-mini", choices=[StreamingChoices(delta=Delta(content="\n}"))])
 
-    with mock.patch("litellm.acompletion", side_effect=mock_stream):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", side_effect=mock_stream):
         program = dspy.streamify(
             predict,
             stream_listeners=[
@@ -2016,8 +2048,8 @@ async def test_streaming_reasoning_fallback():
             choices=[StreamingChoices(delta=Delta(content="\n\n[[ ## completed ## ]]"))],
         )
 
-    with mock.patch("litellm.acompletion", side_effect=non_reasoning_stream):
-        with mock.patch("litellm.supports_reasoning", return_value=False):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion", side_effect=non_reasoning_stream):
+        with mock.patch("dspy.clients.model_capabilities.supports_reasoning", return_value=False):
             program = dspy.streamify(
                 MyProgram(),
                 stream_listeners=[

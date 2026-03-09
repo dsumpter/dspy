@@ -5,6 +5,7 @@ This is an optional provider - requires `pip install anthropic` or `pip install 
 
 import json
 import os
+import threading
 import types
 from typing import Any, AsyncIterator
 
@@ -118,13 +119,18 @@ def _convert_anthropic_response(response) -> _CompletionResponse:
 # Kwargs that map to a different Anthropic parameter name
 _KWARG_RENAMES = {
     "max_completion_tokens": "max_tokens",
-    "stop": "stop_sequences",
 }
 
 # Kwargs silently dropped (not supported or handled elsewhere)
 _KWARG_IGNORE = {
-    "n", "response_format", "stream_options", "reasoning_effort",
-    "seed", "logprobs", "frequency_penalty", "presence_penalty",
+    "n",
+    "response_format",
+    "stream_options",
+    "reasoning_effort",
+    "seed",
+    "logprobs",
+    "frequency_penalty",
+    "presence_penalty",
 }
 
 
@@ -136,6 +142,8 @@ def _translate_kwargs_for_anthropic(kwargs: dict) -> dict:
         if key in _KWARG_IGNORE:
             continue
         if value is None and key in ("temperature", "top_p"):
+            continue
+        if value is None and key in ("max_tokens", "max_completion_tokens"):
             continue
         if key == "stop" and value is not None:
             translated["stop_sequences"] = value if isinstance(value, list) else [value]
@@ -173,16 +181,22 @@ def _make_openai_chunk(delta_text):
     return types.SimpleNamespace(
         id=None,
         model=None,
-        choices=[types.SimpleNamespace(
-            delta=types.SimpleNamespace(
-                content=delta_text,
-                role=None,
-                tool_calls=None,
-                reasoning_content=None,
-            ),
-            finish_reason=None,
-        )],
+        choices=[
+            types.SimpleNamespace(
+                delta=types.SimpleNamespace(
+                    content=delta_text,
+                    role=None,
+                    tool_calls=None,
+                    reasoning_content=None,
+                ),
+                finish_reason=None,
+            )
+        ],
     )
+
+
+_anthropic_client_cache: dict[tuple, object] = {}
+_anthropic_client_lock = threading.Lock()
 
 
 class AnthropicLLMProvider(BaseLLMProvider):
@@ -190,18 +204,22 @@ class AnthropicLLMProvider(BaseLLMProvider):
 
     def _strip_provider_prefix(self, model: str) -> str:
         if model.startswith("anthropic/"):
-            return model[len("anthropic/"):]
+            return model[len("anthropic/") :]
         return model
 
-    def _create_client(self, api_key=None, base_url=None, is_async=False):
+    def _get_client(self, api_key=None, base_url=None, max_retries=3, is_async=False):
         anthropic = _require_anthropic()
         key = api_key or os.environ.get("ANTHROPIC_API_KEY")
-        client_kwargs = {"api_key": key}
-        if base_url:
-            client_kwargs["base_url"] = base_url
-        if is_async:
-            return anthropic.AsyncAnthropic(**client_kwargs)
-        return anthropic.Anthropic(**client_kwargs)
+        cache_key = (key, base_url, max_retries, is_async)
+        if cache_key not in _anthropic_client_cache:
+            with _anthropic_client_lock:
+                if cache_key not in _anthropic_client_cache:
+                    client_kwargs = {"api_key": key, "max_retries": max_retries}
+                    if base_url:
+                        client_kwargs["base_url"] = base_url
+                    cls = anthropic.AsyncAnthropic if is_async else anthropic.Anthropic
+                    _anthropic_client_cache[cache_key] = cls(**client_kwargs)
+        return _anthropic_client_cache[cache_key]
 
     def _extract_client_kwargs(self, kwargs: dict) -> tuple[dict, dict]:
         """Extract client-level kwargs from request kwargs.
@@ -213,11 +231,9 @@ class AnthropicLLMProvider(BaseLLMProvider):
         base_url = request_kwargs.pop("api_base", None) or request_kwargs.pop("base_url", None)
         return {"api_key": api_key, "base_url": base_url}, request_kwargs
 
-    def completion(self, model, messages, num_retries=3, headers=None, **kwargs):
-        anthropic = _require_anthropic()
+    def _build_create_kwargs(self, model, messages, kwargs):
+        """Build the kwargs dict for an Anthropic messages.create call."""
         client_kwargs, request_kwargs = self._extract_client_kwargs(kwargs)
-
-        client = self._create_client(**client_kwargs)
         model_name = self._strip_provider_prefix(model)
         system, anthropic_messages = _convert_messages_to_anthropic(messages)
         translated = _translate_kwargs_for_anthropic(request_kwargs)
@@ -225,7 +241,15 @@ class AnthropicLLMProvider(BaseLLMProvider):
         create_kwargs = {"model": model_name, "messages": anthropic_messages, **translated}
         if system:
             create_kwargs["system"] = system
+        return client_kwargs, create_kwargs
 
+    def completion(self, model, messages, num_retries=3, headers=None, **kwargs):
+        anthropic = _require_anthropic()
+        client_kwargs, create_kwargs = self._build_create_kwargs(model, messages, kwargs)
+        if headers:
+            create_kwargs["extra_headers"] = headers
+
+        client = self._get_client(**client_kwargs, max_retries=num_retries)
         try:
             response = client.messages.create(**create_kwargs)
             return _convert_anthropic_response(response)
@@ -236,17 +260,11 @@ class AnthropicLLMProvider(BaseLLMProvider):
 
     async def acompletion(self, model, messages, num_retries=3, headers=None, **kwargs):
         anthropic = _require_anthropic()
-        client_kwargs, request_kwargs = self._extract_client_kwargs(kwargs)
+        client_kwargs, create_kwargs = self._build_create_kwargs(model, messages, kwargs)
+        if headers:
+            create_kwargs["extra_headers"] = headers
 
-        client = self._create_client(**client_kwargs, is_async=True)
-        model_name = self._strip_provider_prefix(model)
-        system, anthropic_messages = _convert_messages_to_anthropic(messages)
-        translated = _translate_kwargs_for_anthropic(request_kwargs)
-
-        create_kwargs = {"model": model_name, "messages": anthropic_messages, **translated}
-        if system:
-            create_kwargs["system"] = system
-
+        client = self._get_client(**client_kwargs, max_retries=num_retries, is_async=True)
         try:
             response = await client.messages.create(**create_kwargs)
             return _convert_anthropic_response(response)
@@ -276,18 +294,12 @@ class AnthropicLLMProvider(BaseLLMProvider):
         )
 
     async def astream_completion(self, model, messages, headers=None, **kwargs) -> AsyncIterator:
-        anthropic = _require_anthropic()
-        client_kwargs, request_kwargs = self._extract_client_kwargs(kwargs)
-        request_kwargs.pop("stream", None)
+        kwargs.pop("stream", None)
+        client_kwargs, create_kwargs = self._build_create_kwargs(model, messages, kwargs)
+        if headers:
+            create_kwargs["extra_headers"] = headers
 
-        client = self._create_client(**client_kwargs, is_async=True)
-        model_name = self._strip_provider_prefix(model)
-        system, anthropic_messages = _convert_messages_to_anthropic(messages)
-        translated = _translate_kwargs_for_anthropic(request_kwargs)
-
-        create_kwargs = {"model": model_name, "messages": anthropic_messages, **translated}
-        if system:
-            create_kwargs["system"] = system
+        client = self._get_client(**client_kwargs, is_async=True)
 
         async with client.messages.stream(**create_kwargs) as stream:
             async for event in stream:

@@ -82,9 +82,7 @@ class Adapter:
                     "input field with type `list[dspy.Tool]`."
                 )
 
-            from dspy.clients.model_capabilities import supports_function_calling
-
-            if tool_call_output_field_name and supports_function_calling(model=lm.model):
+            if tool_call_output_field_name:
                 tools = inputs[tool_call_input_field_name]
                 tools = tools if isinstance(tools, list) else [tools]
 

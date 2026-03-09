@@ -110,7 +110,13 @@ class Embedder:
         else:
             return np.array(embeddings, dtype=np.float32)
 
-    def __call__(self, inputs: str | list[str], batch_size: int | None = None, caching: bool | None = None, **kwargs: dict[str, Any]) -> np.ndarray:
+    def __call__(
+        self,
+        inputs: str | list[str],
+        batch_size: int | None = None,
+        caching: bool | None = None,
+        **kwargs: dict[str, Any],
+    ) -> np.ndarray:
         """Compute embeddings for the given inputs.
 
         Args:
@@ -150,7 +156,7 @@ class Embedder:
 def _compute_embeddings(model, batch_inputs, caching=False, **kwargs):
     if isinstance(model, str):
         provider_client = get_provider_client(model)
-        embedding_response = provider_client.embedding(model=model, input=batch_inputs, **kwargs)
+        embedding_response = provider_client.embedding(model=model, input=batch_inputs, caching=False, **kwargs)
         return [data["embedding"] for data in embedding_response.data]
     elif callable(model):
         return model(batch_inputs, **kwargs)
@@ -166,7 +172,7 @@ def _cached_compute_embeddings(model, batch_inputs, caching=True, **kwargs):
 async def _acompute_embeddings(model, batch_inputs, caching=False, **kwargs):
     if isinstance(model, str):
         provider_client = get_provider_client(model)
-        embedding_response = await provider_client.aembedding(model=model, input=batch_inputs, **kwargs)
+        embedding_response = await provider_client.aembedding(model=model, input=batch_inputs, caching=False, **kwargs)
         return [data["embedding"] for data in embedding_response.data]
     elif callable(model):
         return model(batch_inputs, **kwargs)

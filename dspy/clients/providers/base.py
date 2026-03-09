@@ -41,7 +41,6 @@ class BaseLLMProvider(ABC):
         """
         raise NotImplementedError
 
-    @abstractmethod
     def text_completion(
         self,
         model: str,
@@ -50,13 +49,9 @@ class BaseLLMProvider(ABC):
         headers: dict[str, Any] | None = None,
         **kwargs,
     ):
-        """Synchronous text completion.
+        """Synchronous text completion."""
+        raise NotImplementedError(f"{self.__class__.__name__} does not support text completion.")
 
-        Returns an OpenAI Completion-compatible response object.
-        """
-        raise NotImplementedError
-
-    @abstractmethod
     async def atext_completion(
         self,
         model: str,
@@ -66,22 +61,17 @@ class BaseLLMProvider(ABC):
         **kwargs,
     ):
         """Asynchronous text completion."""
-        raise NotImplementedError
+        raise NotImplementedError(f"{self.__class__.__name__} does not support text completion.")
 
-    @abstractmethod
     def embedding(
         self,
         model: str,
         input: list[str],
         **kwargs,
     ):
-        """Synchronous embedding.
+        """Synchronous embedding."""
+        raise NotImplementedError(f"{self.__class__.__name__} does not support embeddings.")
 
-        Returns an OpenAI Embedding-compatible response object.
-        """
-        raise NotImplementedError
-
-    @abstractmethod
     async def aembedding(
         self,
         model: str,
@@ -89,7 +79,7 @@ class BaseLLMProvider(ABC):
         **kwargs,
     ):
         """Asynchronous embedding."""
-        raise NotImplementedError
+        raise NotImplementedError(f"{self.__class__.__name__} does not support embeddings.")
 
     def responses(
         self,

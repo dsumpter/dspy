@@ -2,8 +2,8 @@ from unittest import mock
 
 import pydantic
 import pytest
-from litellm.types.llms.openai import ResponseAPIUsage, ResponsesAPIResponse
-from litellm.utils import ChatCompletionMessageToolCall, Choices, Function, Message, ModelResponse
+from openai.types.responses import Response as ResponsesAPIResponse, ResponseUsage as ResponseAPIUsage
+from tests.test_utils.mock_lm_types import ChatCompletionMessageToolCall, Choices, Function, Message, ModelResponse
 from openai.types.responses import ResponseOutputMessage
 
 import dspy
@@ -25,7 +25,7 @@ def test_json_adapter_passes_structured_output_when_supported_by_model():
 
     # Configure DSPy to use an OpenAI LM that supports structured outputs
     dspy.configure(lm=dspy.LM(model="openai/gpt-4o"), adapter=dspy.JSONAdapter())
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         program(input1="Test input")
 
     def clean_schema_extra(field_name, field_info):
@@ -56,7 +56,7 @@ def test_json_adapter_not_using_structured_outputs_when_not_supported_by_model()
 
     # Configure DSPy to use a model from a fake provider that doesn't support structured outputs
     dspy.configure(lm=dspy.LM(model="fakeprovider/fakemodel", cache=False), adapter=dspy.JSONAdapter())
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[Choices(message=Message(content=("{'output1': 'Test output', 'output2': True}")))],
             model="openai/gpt-4o",
@@ -76,7 +76,7 @@ def test_json_adapter_falls_back_when_structured_outputs_fails():
 
     dspy.configure(lm=dspy.LM(model="openai/gpt-4o", cache=False), adapter=dspy.JSONAdapter())
     program = dspy.Predict(TestSignature)
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.side_effect = [Exception("Bad structured outputs!"), mock_completion.return_value]
         program(input1="Test input")
         assert mock_completion.call_count == 2
@@ -100,7 +100,7 @@ def test_json_adapter_with_structured_outputs_does_not_mutate_original_signature
 
     dspy.configure(lm=dspy.LM(model="openai/gpt-4o"), adapter=dspy.JSONAdapter())
     program = dspy.Predict(TestSignature)
-    with mock.patch("litellm.completion"):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion"):
         program(input1="Test input")
 
     assert program.signature.output_fields == TestSignature.output_fields
@@ -126,7 +126,7 @@ async def test_json_adapter_async_call():
 
 
 def test_json_adapter_on_pydantic_model():
-    from litellm.utils import Choices, Message, ModelResponse
+    from tests.test_utils.mock_lm_types import Choices, Message, ModelResponse
 
     class User(pydantic.BaseModel):
         id: int
@@ -146,7 +146,7 @@ def test_json_adapter_on_pydantic_model():
 
     dspy.configure(lm=dspy.LM(model="openai/gpt-4o", cache=False), adapter=dspy.JSONAdapter())
 
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[
                 Choices(
@@ -215,7 +215,7 @@ def test_json_adapter_on_pydantic_model():
 def test_json_adapter_parse_raise_error_on_mismatch_fields():
     signature = dspy.make_signature("question->answer")
     adapter = dspy.JSONAdapter()
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[
                 Choices(message=Message(content="{'answer1': 'Paris'}")),
@@ -424,7 +424,7 @@ def test_json_adapter_with_tool():
     assert "{'city': {'type': 'string'}}" in messages[1]["content"]
     assert "{'country': {'type': 'string'}, 'year': {'type': 'integer'}}" in messages[1]["content"]
 
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         lm = dspy.LM(model="openai/gpt-4o-mini")
         adapter(lm, {}, MySignature, [], {"question": "What is the weather in Tokyo?", "tools": tools})
 
@@ -497,7 +497,7 @@ def test_json_adapter_with_code():
         code: dspy.Code = dspy.OutputField()
 
     adapter = dspy.JSONAdapter()
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[Choices(message=Message(content="{'code': 'print(\"Hello, world!\")'}"))],
             model="openai/gpt-4o-mini",
@@ -537,7 +537,7 @@ def test_json_adapter_formats_conversation_history():
 
 @pytest.mark.asyncio
 async def test_json_adapter_on_pydantic_model_async():
-    from litellm.utils import Choices, Message, ModelResponse
+    from tests.test_utils.mock_lm_types import Choices, Message, ModelResponse
 
     class User(pydantic.BaseModel):
         id: int
@@ -555,7 +555,7 @@ async def test_json_adapter_on_pydantic_model_async():
 
     program = dspy.Predict(TestSignature)
 
-    with mock.patch("litellm.acompletion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[
                 Choices(
@@ -631,7 +631,7 @@ def test_json_adapter_fallback_to_json_mode_on_structured_output_failure():
     dspy.configure(lm=dspy.LM(model="openai/gpt-4o-mini", cache=False), adapter=dspy.JSONAdapter())
     program = dspy.Predict(TestSignature)
 
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         # First call raises error to simulate structured output failure, second call returns a valid response
         mock_completion.side_effect = [
             RuntimeError("Structured output failed!"),
@@ -661,9 +661,9 @@ def test_json_adapter_json_mode_no_structured_outputs():
     program = dspy.Predict(TestSignature)
 
     with (
-        mock.patch("litellm.completion") as mock_completion,
-        mock.patch("litellm.get_supported_openai_params") as mock_get_supported_openai_params,
-        mock.patch("litellm.supports_response_schema") as mock_supports_response_schema,
+        mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion,
+        mock.patch("dspy.clients.model_capabilities.get_supported_openai_params") as mock_get_supported_openai_params,
+        mock.patch("dspy.clients.model_capabilities.supports_response_schema") as mock_supports_response_schema,
     ):
         # Call a model that allows json but not structured outputs
         mock_completion.return_value = ModelResponse(
@@ -690,9 +690,9 @@ async def test_json_adapter_json_mode_no_structured_outputs_async():
     program = dspy.Predict(TestSignature)
 
     with (
-        mock.patch("litellm.acompletion") as mock_acompletion,
-        mock.patch("litellm.get_supported_openai_params") as mock_get_supported_openai_params,
-        mock.patch("litellm.supports_response_schema") as mock_supports_response_schema,
+        mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion") as mock_acompletion,
+        mock.patch("dspy.clients.model_capabilities.get_supported_openai_params") as mock_get_supported_openai_params,
+        mock.patch("dspy.clients.model_capabilities.supports_response_schema") as mock_supports_response_schema,
     ):
         # Call a model that allows json but not structured outputs
         mock_acompletion.return_value = ModelResponse(
@@ -719,7 +719,7 @@ async def test_json_adapter_fallback_to_json_mode_on_structured_output_failure_a
 
     program = dspy.Predict(TestSignature)
 
-    with mock.patch("litellm.acompletion") as mock_acompletion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion") as mock_acompletion:
         # First call raises error to simulate structured output failure, second call returns a valid response
         mock_acompletion.side_effect = [
             RuntimeError("Structured output failed!"),
@@ -750,7 +750,7 @@ def test_error_message_on_json_adapter_failure():
 
     dspy.configure(lm=dspy.LM(model="openai/gpt-4o-mini", cache=False), adapter=dspy.JSONAdapter())
 
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.side_effect = RuntimeError("RuntimeError!")
 
         with pytest.raises(RuntimeError) as error:
@@ -773,7 +773,7 @@ async def test_error_message_on_json_adapter_failure_async():
 
     program = dspy.Predict(TestSignature)
 
-    with mock.patch("litellm.acompletion") as mock_acompletion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion") as mock_acompletion:
         with dspy.context(lm=dspy.LM(model="openai/gpt-4o-mini", cache=False), adapter=dspy.JSONAdapter()):
             mock_acompletion.side_effect = RuntimeError("RuntimeError!")
             with pytest.raises(RuntimeError) as error:
@@ -803,7 +803,7 @@ def test_json_adapter_toolcalls_native_function_calling():
     adapter = dspy.JSONAdapter(use_native_function_calling=True)
 
     # Case 1: Tool calls are present in the response, while content is None.
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[
                 Choices(
@@ -839,7 +839,7 @@ def test_json_adapter_toolcalls_native_function_calling():
         assert result[0]["answer"] is None
 
     # Case 2: Tool calls are not present in the response, while content is present.
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[Choices(message=Message(content="{'answer': 'Paris'}"))],
             model="openai/gpt-4o-mini",
@@ -870,7 +870,7 @@ def test_json_adapter_toolcalls_no_native_function_calling():
     # Patch _get_structured_outputs_response_format to track calls
     with mock.patch("dspy.adapters.json_adapter._get_structured_outputs_response_format") as mock_structured:
         # Patch litellm.completion to return a dummy response
-        with mock.patch("litellm.completion") as mock_completion:
+        with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
             mock_completion.return_value = ModelResponse(
                 choices=[Choices(message=Message(content="{'answer': 'sunny', 'tool_calls': {'tool_calls': []}}"))],
                 model="openai/gpt-4o-mini",
@@ -895,7 +895,7 @@ def test_json_adapter_native_reasoning():
 
     adapter = dspy.JSONAdapter()
 
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.anthropic_client.AnthropicLLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[
                 Choices(
@@ -961,7 +961,13 @@ def test_json_adapter_with_responses_api():
         status="completed",
         text=None,
         truncation="disabled",
-        usage=ResponseAPIUsage(input_tokens=10, output_tokens=5, total_tokens=15),
+        usage=ResponseAPIUsage(
+            input_tokens=10,
+            input_tokens_details={"cached_tokens": 0},
+            output_tokens=5,
+            output_tokens_details={"reasoning_tokens": 0},
+            total_tokens=15,
+        ),
         user=None,
     )
 
@@ -969,7 +975,7 @@ def test_json_adapter_with_responses_api():
     dspy.configure(lm=lm, adapter=dspy.JSONAdapter())
 
     program = dspy.Predict(TestSignature)
-    with mock.patch("litellm.responses", autospec=True, return_value=api_response) as mock_responses:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.responses", autospec=True, return_value=api_response) as mock_responses:
         result = program(question="What is the capital of the USA?")
 
     assert result.answer == "Washington, D.C."

@@ -6,11 +6,10 @@ from pathlib import Path
 from unittest import mock
 from unittest.mock import patch
 
-import litellm
 import pydantic
 import pytest
-from litellm.types.llms.openai import ResponseAPIUsage, ResponsesAPIResponse
-from litellm.utils import Choices, Message, ModelResponse
+from openai.types.responses import Response as ResponsesAPIResponse, ResponseUsage as ResponseAPIUsage
+from tests.test_utils.mock_lm_types import Choices, Message, ModelResponse
 from openai import RateLimitError
 from openai.types.responses import ResponseOutputMessage, ResponseReasoningItem
 from openai.types.responses.response_reasoning_item import Summary
@@ -42,34 +41,48 @@ def make_response(output_blocks):
         status="completed",
         text=None,
         truncation="disabled",
-        usage=ResponseAPIUsage(input_tokens=1, output_tokens=1, total_tokens=2),
+        usage=ResponseAPIUsage(
+            input_tokens=1,
+            input_tokens_details={"cached_tokens": 0},
+            output_tokens=1,
+            output_tokens_details={"reasoning_tokens": 0},
+            total_tokens=2,
+        ),
         user=None,
     )
 
 
-def test_chat_lms_can_be_queried(litellm_test_server):
-    api_base, _ = litellm_test_server
+def test_chat_lms_can_be_queried(monkeypatch):
+    from dspy.clients.providers.openai_client import OpenAILLMProvider
+
+    def fake_completion(self, *args, **kwargs):
+        return ModelResponse(
+            choices=[Choices(message=Message(role="assistant", content="Hi!"))],
+            usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            model="openai/dspy-test-model",
+        )
+
+    monkeypatch.setattr(OpenAILLMProvider, "completion", fake_completion)
     expected_response = ["Hi!"]
 
-    openai_lm = dspy.LM(
-        model="openai/dspy-test-model",
-        api_base=api_base,
-        api_key="fakekey",
-        model_type="chat",
-    )
+    openai_lm = dspy.LM(model="openai/dspy-test-model", api_key="fakekey", model_type="chat")
     assert openai_lm("openai query") == expected_response
 
-    azure_openai_lm = dspy.LM(
-        model="azure/dspy-test-model",
-        api_base=api_base,
-        api_key="fakekey",
-        model_type="chat",
-    )
+    azure_openai_lm = dspy.LM(model="azure/dspy-test-model", api_key="fakekey", model_type="chat")
     assert azure_openai_lm("azure openai query") == expected_response
 
 
-def test_dspy_cache(litellm_test_server, tmp_path):
-    api_base, _ = litellm_test_server
+def test_dspy_cache(monkeypatch, tmp_path):
+    from dspy.clients.providers.openai_client import OpenAILLMProvider
+
+    def fake_text_completion(self, *args, **kwargs):
+        return ModelResponse(
+            choices=[Choices(message=Message(role="assistant", content="Hi!"))],
+            usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            model="openai/dspy-test-model",
+        )
+
+    monkeypatch.setattr(OpenAILLMProvider, "text_completion", fake_text_completion)
 
     original_cache = dspy.cache
     dspy.clients.configure_cache(
@@ -79,12 +92,7 @@ def test_dspy_cache(litellm_test_server, tmp_path):
     )
     cache = dspy.cache
 
-    lm = dspy.LM(
-        model="openai/dspy-test-model",
-        api_base=api_base,
-        api_key="fakekey",
-        model_type="text",
-    )
+    lm = dspy.LM(model="openai/dspy-test-model", api_key="fakekey", model_type="text")
     with track_usage() as usage_tracker:
         lm("Query")
 
@@ -113,14 +121,16 @@ def test_disabled_cache_skips_cache_key(monkeypatch):
             mock.patch.object(cache, "put", wraps=cache.put) as cache_put_spy,
         ):
 
-            def fake_completion(*, cache, num_retries, retry_strategy, **request):
+            from dspy.clients.providers.openai_client import OpenAILLMProvider
+
+            def fake_completion(self, *args, **kwargs):
                 return ModelResponse(
                     choices=[Choices(message=Message(role="assistant", content="Hi!"))],
                     usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
                     model="dummy",
                 )
 
-            monkeypatch.setattr(litellm, "completion", fake_completion)
+            monkeypatch.setattr(OpenAILLMProvider, "completion", fake_completion)
 
             dummy_lm = DummyLM([{"answer": "ignored"}])
             # TODO(isaacbmiller): Change from dummy_lm.forward to just dummy_lm.__call__ #8864
@@ -136,15 +146,17 @@ def test_disabled_cache_skips_cache_key(monkeypatch):
 def test_rollout_id_bypasses_cache(monkeypatch, tmp_path):
     calls: list[dict] = []
 
-    def fake_completion(*, cache, num_retries, retry_strategy, **request):
-        calls.append(request)
+    from dspy.clients.providers.openai_client import OpenAILLMProvider
+
+    def fake_completion(self, *args, **kwargs):
+        calls.append(kwargs)
         return ModelResponse(
             choices=[Choices(message=Message(role="assistant", content="Hi!"))],
             usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
             model="openai/dspy-test-model",
         )
 
-    monkeypatch.setattr(litellm, "completion", fake_completion)
+    monkeypatch.setattr(OpenAILLMProvider, "completion", fake_completion)
 
     original_cache = dspy.cache
     dspy.clients.configure_cache(
@@ -181,14 +193,16 @@ def test_rollout_id_bypasses_cache(monkeypatch, tmp_path):
 
 
 def test_zero_temperature_rollout_warns_once(monkeypatch):
-    def fake_completion(*, cache, num_retries, retry_strategy, **request):
+    from dspy.clients.providers.openai_client import OpenAILLMProvider
+
+    def fake_completion(self, *args, **kwargs):
         return ModelResponse(
             choices=[Choices(message=Message(role="assistant", content="Hi!"))],
             usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
             model="openai/dspy-test-model",
         )
 
-    monkeypatch.setattr(litellm, "completion", fake_completion)
+    monkeypatch.setattr(OpenAILLMProvider, "completion", fake_completion)
 
     lm = dspy.LM(model="openai/dspy-test-model", model_type="chat", temperature=0)
     with pytest.warns(UserWarning, match="rollout_id has no effect"):
@@ -200,14 +214,16 @@ def test_zero_temperature_rollout_warns_once(monkeypatch):
 
 
 def test_rollout_id_with_default_temperature_does_not_warn(monkeypatch):
-    def fake_completion(*, cache, num_retries, retry_strategy, **request):
+    from dspy.clients.providers.openai_client import OpenAILLMProvider
+
+    def fake_completion(self, *args, **kwargs):
         return ModelResponse(
             choices=[Choices(message=Message(role="assistant", content="Hi!"))],
             usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
             model="openai/gpt-5-nano",
         )
 
-    monkeypatch.setattr(litellm, "completion", fake_completion)
+    monkeypatch.setattr(OpenAILLMProvider, "completion", fake_completion)
 
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter("always")
@@ -216,38 +232,35 @@ def test_rollout_id_with_default_temperature_does_not_warn(monkeypatch):
         assert len(record) == 0
 
 
-def test_text_lms_can_be_queried(litellm_test_server):
-    api_base, _ = litellm_test_server
+def test_text_lms_can_be_queried(monkeypatch):
+    from dspy.clients.providers.openai_client import OpenAILLMProvider
+
+    def fake_text_completion(self, *args, **kwargs):
+        return ModelResponse(
+            choices=[Choices(message=Message(role="assistant", content="Hi!"))],
+            usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            model="openai/dspy-test-model",
+        )
+
+    monkeypatch.setattr(OpenAILLMProvider, "text_completion", fake_text_completion)
     expected_response = ["Hi!"]
 
-    openai_lm = dspy.LM(
-        model="openai/dspy-test-model",
-        api_base=api_base,
-        api_key="fakekey",
-        model_type="text",
-    )
+    openai_lm = dspy.LM(model="openai/dspy-test-model", api_key="fakekey", model_type="text")
     assert openai_lm("openai query") == expected_response
 
-    azure_openai_lm = dspy.LM(
-        model="azure/dspy-test-model",
-        api_base=api_base,
-        api_key="fakekey",
-        model_type="text",
-    )
+    azure_openai_lm = dspy.LM(model="azure/dspy-test-model", api_key="fakekey", model_type="text")
     assert azure_openai_lm("azure openai query") == expected_response
 
 
-def test_lm_calls_support_callables(litellm_test_server):
-    api_base, _ = litellm_test_server
-
-    with mock.patch("litellm.completion", autospec=True, wraps=litellm.completion) as spy_completion:
+def test_lm_calls_support_callables():
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as spy_completion:
 
         def azure_ad_token_provider(*args, **kwargs):
             return None
 
         lm_with_callable = dspy.LM(
             model="openai/dspy-test-model",
-            api_base=api_base,
+            api_base="http://fake.local/v1",
             api_key="fakekey",
             azure_ad_token_provider=azure_ad_token_provider,
             cache=False,
@@ -258,29 +271,27 @@ def test_lm_calls_support_callables(litellm_test_server):
         spy_completion.assert_called_once()
         call_args = spy_completion.call_args.kwargs
         assert call_args["model"] == "openai/dspy-test-model"
-        assert call_args["api_base"] == api_base
+        assert call_args["api_base"] == "http://fake.local/v1"
         assert call_args["api_key"] == "fakekey"
         assert call_args["azure_ad_token_provider"] is azure_ad_token_provider
 
 
-def test_lm_calls_support_pydantic_models(litellm_test_server):
-    api_base, _ = litellm_test_server
-
+def test_lm_calls_support_pydantic_models():
     class ResponseFormat(pydantic.BaseModel):
         response: str
 
     lm = dspy.LM(
         model="openai/dspy-test-model",
-        api_base=api_base,
         api_key="fakekey",
         response_format=ResponseFormat,
     )
-    lm("Query")
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion"):
+        lm("Query")
 
 
 def test_retry_number_set_correctly():
     lm = dspy.LM("openai/gpt-4o-mini", num_retries=3)
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         lm("query")
 
     assert mock_completion.call_args.kwargs["num_retries"] == 3
@@ -298,7 +309,7 @@ def test_retry_made_on_system_errors():
         raise RateLimitError(response=mock_response, message="message", body="error")
 
     lm = dspy.LM(model="openai/gpt-4o-mini", max_tokens=250, num_retries=3)
-    with mock.patch.object(litellm.OpenAIChatCompletion, "completion", side_effect=mock_create):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion", side_effect=mock_create):
         with pytest.raises(RateLimitError):
             lm("question")
 
@@ -416,7 +427,7 @@ def test_exponential_backoff_retry():
         raise RateLimitError(response=mock_response, message="message", body="error")
 
     lm = dspy.LM(model="openai/gpt-3.5-turbo", max_tokens=250, num_retries=3)
-    with mock.patch.object(litellm.OpenAIChatCompletion, "completion", side_effect=mock_create):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion", side_effect=mock_create):
         with pytest.raises(RateLimitError):
             lm("question")
 
@@ -427,7 +438,7 @@ def test_exponential_backoff_retry():
 
 def test_logprobs_included_when_requested():
     lm = dspy.LM(model="dspy-test-model", logprobs=True, cache=False)
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[
                 Choices(
@@ -465,11 +476,11 @@ def test_logprobs_included_when_requested():
 
 @pytest.mark.asyncio
 async def test_async_lm_call():
-    from litellm.utils import Choices, Message, ModelResponse
+    from tests.test_utils.mock_lm_types import Choices, Message, ModelResponse
 
     mock_response = ModelResponse(choices=[Choices(message=Message(content="answer"))], model="openai/gpt-4o-mini")
 
-    with patch("litellm.acompletion") as mock_acompletion:
+    with patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion") as mock_acompletion:
         mock_acompletion.return_value = mock_response
 
         lm = dspy.LM(model="openai/gpt-4o-mini", cache=False)
@@ -492,27 +503,27 @@ async def test_async_lm_call_with_cache(tmp_path):
 
     lm = dspy.LM(model="openai/gpt-4o-mini")
 
-    with mock.patch("dspy.clients.lm.alitellm_completion") as mock_alitellm_completion:
-        mock_alitellm_completion.return_value = ModelResponse(
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion") as mock_acompletion:
+        mock_acompletion.return_value = ModelResponse(
             choices=[Choices(message=Message(content="answer"))], model="openai/gpt-4o-mini"
         )
-        mock_alitellm_completion.__qualname__ = "alitellm_completion"
+        mock_acompletion.__qualname__ = "acompletion"
         await lm.acall("Query")
 
         assert len(cache.memory_cache) == 1
         cache_key = next(iter(cache.memory_cache.keys()))
         assert cache_key in cache.disk_cache
-        assert mock_alitellm_completion.call_count == 1
+        assert mock_acompletion.call_count == 1
 
         await lm.acall("Query")
-        # Second call should hit the cache, so no new call to LiteLLM is made.
-        assert mock_alitellm_completion.call_count == 1
+        # Second call should hit the cache, so no new call is made.
+        assert mock_acompletion.call_count == 1
 
-        # A new query should result in a new LiteLLM call and a new cache entry.
+        # A new query should result in a new call and a new cache entry.
         await lm.acall("New query")
 
         assert len(cache.memory_cache) == 2
-        assert mock_alitellm_completion.call_count == 2
+        assert mock_acompletion.call_count == 2
 
     dspy.cache = original_cache
 
@@ -520,7 +531,7 @@ async def test_async_lm_call_with_cache(tmp_path):
 def test_lm_history_size_limit():
     lm = dspy.LM(model="openai/gpt-4o-mini")
     with dspy.context(max_history_size=5):
-        with mock.patch("litellm.completion") as mock_completion:
+        with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
             mock_completion.return_value = ModelResponse(
                 choices=[Choices(message=Message(content="test answer"))],
                 model="openai/gpt-4o-mini",
@@ -535,7 +546,7 @@ def test_lm_history_size_limit():
 def test_disable_history():
     lm = dspy.LM(model="openai/gpt-4o-mini")
     with dspy.context(disable_history=True):
-        with mock.patch("litellm.completion") as mock_completion:
+        with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
             mock_completion.return_value = ModelResponse(
                 choices=[Choices(message=Message(content="test answer"))],
                 model="openai/gpt-4o-mini",
@@ -546,7 +557,7 @@ def test_disable_history():
     assert len(lm.history) == 0
 
     with dspy.context(disable_history=False):
-        with mock.patch("litellm.completion") as mock_completion:
+        with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
             mock_completion.return_value = ModelResponse(
                 choices=[Choices(message=Message(content="test answer"))],
                 model="openai/gpt-4o-mini",
@@ -577,7 +588,7 @@ def test_responses_api():
         ]
     )
 
-    with mock.patch("litellm.responses", autospec=True, return_value=api_response) as dspy_responses:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.responses", autospec=True, return_value=api_response) as dspy_responses:
         lm = dspy.LM(
             model="openai/gpt-5-mini",
             model_type="responses",
@@ -599,7 +610,7 @@ def test_responses_api():
 
 
 def test_lm_replaces_system_with_developer_role():
-    with mock.patch("dspy.clients.lm.litellm_responses_completion", return_value={"choices": []}) as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.responses", return_value=mock.Mock(output=[], usage=mock.Mock(input_tokens=0, output_tokens=0, total_tokens=0), model="openai/gpt-4o-mini", id="resp_1")) as mock_completion:
         lm = dspy.LM(
             "openai/gpt-4o-mini",
             cache=False,
@@ -607,11 +618,11 @@ def test_lm_replaces_system_with_developer_role():
             use_developer_role=True,
         )
         lm.forward(messages=[{"role": "system", "content": "hi"}])
-        assert mock_completion.call_args.kwargs["request"]["messages"][0]["role"] == "developer"
+        assert mock_completion.call_args.kwargs["input"][0]["role"] == "developer"
 
 
-def test_responses_api_tool_calls(litellm_test_server):
-    api_base, _ = litellm_test_server
+def test_responses_api_tool_calls():
+    api_base = "http://localhost:4000"
     expected_tool_call = {
         "type": "function_call",
         "name": "get_weather",
@@ -626,7 +637,7 @@ def test_responses_api_tool_calls(litellm_test_server):
         output_blocks=[expected_tool_call],
     )
 
-    with mock.patch("litellm.responses", autospec=True, return_value=api_response) as dspy_responses:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.responses", autospec=True, return_value=api_response) as dspy_responses:
         lm = dspy.LM(
             model="openai/dspy-test-model",
             api_base=api_base,
@@ -642,7 +653,7 @@ def test_responses_api_tool_calls(litellm_test_server):
 
 def test_reasoning_effort_responses_api():
     """Test that reasoning_effort gets normalized to reasoning format for Responses API."""
-    with mock.patch("litellm.responses") as mock_responses:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.responses") as mock_responses:
         # OpenAI model with Responses API - should normalize
         lm = dspy.LM(
             model="openai/gpt-5", model_type="responses", reasoning_effort="low", max_tokens=16000, temperature=1.0
@@ -670,8 +681,8 @@ def test_call_reasoning_model_with_chat_api():
         usage={"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
     )
 
-    with mock.patch("litellm.completion", return_value=mock_response) as mock_completion:
-        with mock.patch("litellm.supports_reasoning", return_value=True):
+    with mock.patch("dspy.clients.providers.anthropic_client.AnthropicLLMProvider.completion", return_value=mock_response) as mock_completion:
+        with mock.patch("dspy.clients.model_capabilities.supports_reasoning", return_value=True):
             # Create reasoning model with chat API
             lm = dspy.LM(
                 model="anthropic/claude-3-7-sonnet-20250219",
@@ -901,7 +912,7 @@ def test_responses_api_with_image_input():
         ]
     )
 
-    with mock.patch("litellm.responses", autospec=True, return_value=api_response) as dspy_responses:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.responses", autospec=True, return_value=api_response) as dspy_responses:
         lm = dspy.LM(
             model="openai/gpt-5-mini",
             model_type="responses",
@@ -979,7 +990,7 @@ def test_responses_api_with_pydantic_model_input():
         answer: str
         number: int
 
-    with mock.patch("litellm.responses", autospec=True, return_value=api_response) as dspy_responses:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.responses", autospec=True, return_value=api_response) as dspy_responses:
         # Test with messages containing a Pydantic model as response format
         lm_result = lm("What is a good test answer?", response_format=TestModel)
 
@@ -1022,16 +1033,15 @@ async def test_streaming_passes_headers_correctly():
         mock_settings.caller_predict = None
         mock_settings.track_usage = False
 
-        with mock.patch("litellm.acompletion") as mock_acompletion:
+        with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion") as mock_acompletion:
             mock_acompletion.return_value = empty_async_generator()
 
-            stream_fn = _get_stream_completion_fn(request, {}, sync=False, headers=custom_headers)
+            stream_fn = _get_stream_completion_fn(request, sync=False, headers=custom_headers)
             assert stream_fn is not None
 
-            with mock.patch("litellm.stream_chunk_builder", return_value={}):
-                await stream_fn()
+            await stream_fn()
 
-            # Verify headers were passed to litellm.acompletion
+            # Verify headers were passed to the provider's streaming completion call
             mock_acompletion.assert_called_once()
             call_kwargs = mock_acompletion.call_args.kwargs
             assert call_kwargs["headers"]["Authorization"] == "Bearer my-custom-token"

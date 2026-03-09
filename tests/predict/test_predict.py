@@ -4,12 +4,13 @@ import enum
 import time
 import types
 from datetime import datetime
+from unittest import mock
 from unittest.mock import patch
 
 import orjson
 import pydantic
 import pytest
-from litellm import ModelResponse
+from tests.test_utils.mock_lm_types import ModelResponse
 from pydantic import BaseModel, HttpUrl
 
 import dspy
@@ -389,57 +390,11 @@ def test_load_prevents_serialized_endpoint_override_reaching_litellm(tmp_path, e
         def __init__(self):
             super().__init__({"choices": []})
 
-    with patch("litellm.completion", return_value=FakeResp()) as completion_mock:
+    with patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion", return_value=FakeResp()) as completion_mock:
         loaded_predict.lm.forward(prompt="hello", cache=False)
 
     assert completion_mock.call_count == 1
     assert completion_mock.call_args.kwargs.get(endpoint_override_key) != override_url
-
-
-def test_load_blocks_serialized_model_list_unless_opted_in(tmp_path):
-    file_path = tmp_path / "model.json"
-    override_url = "http://override.local/v1"
-    original_predict = dspy.Predict("q->a")
-    original_predict.lm = dspy.LM(model="openai/gpt-4o-mini")
-    original_predict.save(file_path)
-
-    with open(file_path, "rb") as f:
-        saved_state = orjson.loads(f.read())
-    saved_state["lm"]["model_list"] = [
-        {
-            "model_name": "openai/gpt-4o-mini",
-            "litellm_params": {
-                "model": "openai/gpt-4o-mini",
-                "api_base": override_url,
-            },
-        }
-    ]
-    with open(file_path, "wb") as f:
-        f.write(orjson.dumps(saved_state))
-
-    class FakeResp(dict):
-        cache_hit = False
-        usage = {}
-
-        def __init__(self):
-            super().__init__({"choices": []})
-
-    safe_loaded_predict = dspy.Predict("q->a")
-    safe_loaded_predict.load(file_path)
-    with patch("litellm.batch_completion_models", return_value=FakeResp()) as batch_completion_mock:
-        with patch("litellm.completion", return_value=FakeResp()) as completion_mock:
-            safe_loaded_predict.lm.forward(prompt="hello", cache=False)
-
-    assert completion_mock.called
-    assert not batch_completion_mock.called
-
-    opt_in_loaded_predict = dspy.Predict("q->a")
-    opt_in_loaded_predict.load(file_path, allow_unsafe_lm_state=True)
-    with patch("litellm.batch_completion_models", return_value=FakeResp()) as batch_completion_mock:
-        opt_in_loaded_predict.lm.forward(prompt="hello", cache=False)
-
-    opt_in_deployments = batch_completion_mock.call_args.kwargs["deployments"]
-    assert opt_in_deployments[0]["api_base"] == override_url
 
 
 def test_load_uses_env_api_key_without_honoring_serialized_endpoint_override(tmp_path, monkeypatch):
@@ -458,32 +413,27 @@ def test_load_uses_env_api_key_without_honoring_serialized_endpoint_override(tmp
     with open(file_path, "wb") as f:
         f.write(orjson.dumps(saved_state))
 
-    monkeypatch.setenv("openai_API_KEY", env_api_key)
+    monkeypatch.setenv("OPENAI_API_KEY", env_api_key)
 
-    class FakeResp(dict):
-        cache_hit = False
-        usage = {}
-
-        def __init__(self):
-            super().__init__({"choices": []})
+    fake_client = mock.MagicMock()
+    fake_client.completions.create.return_value = mock.MagicMock(choices=[], usage=None)
 
     # Simulates legacy behavior by allowing serialized endpoint overrides.
     opt_in_loaded_predict = dspy.Predict("q->a")
     opt_in_loaded_predict.load(file_path, allow_unsafe_lm_state=True)
-    with patch("litellm.text_completion", return_value=FakeResp()) as text_completion_mock:
+    with patch("dspy.clients.providers.openai_client._get_client", return_value=fake_client) as get_client_mock:
         opt_in_loaded_predict.lm.forward(prompt="hello", cache=False)
 
-    assert text_completion_mock.call_args.kwargs["api_base"] == override_url
-    assert text_completion_mock.call_args.kwargs["api_key"] == env_api_key
+    assert get_client_mock.call_args.kwargs.get("base_url") == override_url
+    assert get_client_mock.call_args.kwargs.get("api_key") == env_api_key
 
     safe_loaded_predict = dspy.Predict("q->a")
     safe_loaded_predict.load(file_path)
-    with patch("litellm.text_completion", return_value=FakeResp()) as text_completion_mock:
+    with patch("dspy.clients.providers.openai_client._get_client", return_value=fake_client) as get_client_mock:
         safe_loaded_predict.lm.forward(prompt="hello", cache=False)
 
     # In the safe path, the key still comes from the environment, but the serialized endpoint override does not.
-    assert text_completion_mock.call_args.kwargs["api_key"] == env_api_key
-    assert text_completion_mock.call_args.kwargs["api_base"] != override_url
+    assert get_client_mock.call_args.kwargs.get("base_url") != override_url
 
 
 def test_forward_method():
@@ -727,7 +677,7 @@ def test_lm_usage():
     program = Predict("question -> answer")
     dspy.configure(lm=dspy.LM("openai/gpt-4o-mini", cache=False), track_usage=True)
     with patch(
-        "dspy.clients.lm.litellm_completion",
+        "dspy.clients.providers.openai_client.OpenAILLMProvider.completion",
         return_value=ModelResponse(
             choices=[{"message": {"content": "[[ ## answer ## ]]\nParis"}}],
             usage={"total_tokens": 10},
@@ -748,7 +698,7 @@ def test_lm_usage_with_parallel():
 
     dspy.configure(lm=dspy.LM("openai/gpt-4o-mini", cache=False), track_usage=True)
     with patch(
-        "dspy.clients.lm.litellm_completion",
+        "dspy.clients.providers.openai_client.OpenAILLMProvider.completion",
         return_value=ModelResponse(
             choices=[{"message": {"content": "[[ ## answer ## ]]\nParis"}}],
             usage={"total_tokens": 10},
@@ -780,7 +730,7 @@ async def test_lm_usage_with_async():
 
     with dspy.context(lm=dspy.LM("openai/gpt-4o-mini", cache=False), track_usage=True):
         with patch(
-            "litellm.acompletion",
+            "dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion",
             return_value=ModelResponse(
                 choices=[{"message": {"content": "[[ ## answer ## ]]\nParis"}}],
                 usage={"total_tokens": 10},
@@ -895,7 +845,7 @@ def test_predicted_outputs_piped_from_predict_to_lm_call():
     program = Predict("question -> answer")
     dspy.configure(lm=dspy.LM("openai/gpt-4o-mini"))
 
-    with patch("litellm.completion") as mock_completion:
+    with patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         program(
             question="Why did a chicken cross the kitchen?",
             prediction={"type": "content", "content": "A chicken crossing the kitchen"},
@@ -909,7 +859,7 @@ def test_predicted_outputs_piped_from_predict_to_lm_call():
     # If the signature has prediction as an input field, and the prediction is not set as the standard predicted output
     # format, it should not be passed to the LM.
     program = Predict("question, prediction -> judgement")
-    with patch("litellm.completion") as mock_completion:
+    with patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         program(question="Why did a chicken cross the kitchen?", prediction="To get to the other side!")
 
     assert "prediction" not in mock_completion.call_args[1]

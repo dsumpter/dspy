@@ -74,7 +74,7 @@ def _wrap_openai_error(e: openai.APIError):
         or "too many tokens" in error_message
     ):
         raise ContextWindowExceededError(str(e)) from e
-    raise
+    raise e
 
 
 class OpenAILLMProvider(BaseLLMProvider):

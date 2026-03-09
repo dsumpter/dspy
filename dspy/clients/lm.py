@@ -1,16 +1,18 @@
 import logging
-import os
 import re
 import threading
 import warnings
 from typing import Any, Literal, cast
 
+import openai
 import pydantic
+from tenacity import AsyncRetrying, Retrying, retry_if_exception, stop_after_attempt, wait_exponential
 from anyio.streams.memory import MemoryObjectSendStream
 from asyncer import syncify
 
 import dspy
 from dspy.clients.cache import request_cache
+from dspy.clients.exceptions import ContextWindowExceededError
 from dspy.clients.openai import OpenAIProvider
 from dspy.clients.provider import Provider, ReinforceJob, TrainingJob
 from dspy.clients.providers import get_provider_client
@@ -129,12 +131,7 @@ class LM(BaseLM):
 
         return completion_fn
 
-    def forward(
-        self,
-        prompt: str | None = None,
-        messages: list[dict[str, Any]] | None = None,
-        **kwargs
-    ):
+    def forward(self, prompt: str | None = None, messages: list[dict[str, Any]] | None = None, **kwargs):
         # Build the request.
         kwargs = dict(kwargs)
         cache = kwargs.pop("cache", self.cache)
@@ -289,7 +286,13 @@ class LM(BaseLM):
         return {key: getattr(self, key) for key in state_keys} | filtered_kwargs
 
     def _check_truncation(self, results):
-        if self.model_type != "responses" and any(c.finish_reason == "length" for c in results["choices"]):
+        choices = getattr(results, "choices", None)
+        if choices is None:
+            choices = results.get("choices", []) if isinstance(results, dict) else []
+        if self.model_type != "responses" and any(
+            getattr(c, "finish_reason", None) == "length" or (isinstance(c, dict) and c.get("finish_reason") == "length")
+            for c in choices
+        ):
             logger.warning(
                 f"LM response was truncated due to exceeding max_tokens={self.kwargs['max_tokens']}. "
                 "You can inspect the latest LM interactions with `dspy.inspect_history()`. "
@@ -297,6 +300,32 @@ class LM(BaseLM):
                 f"You may also consider increasing the temperature (currently {self.kwargs['temperature']}) "
                 " if the reason for truncation is repetition."
             )
+
+
+def _should_retry_exception(exc: Exception) -> bool:
+    if isinstance(exc, ContextWindowExceededError):
+        return False
+    return isinstance(exc, (openai.APIError, TimeoutError, ConnectionError, OSError))
+
+
+def _retry_completion(fn, num_retries: int):
+    return Retrying(
+        stop=stop_after_attempt(num_retries + 1),
+        wait=wait_exponential(multiplier=1, min=0),
+        retry=retry_if_exception(_should_retry_exception),
+        reraise=True,
+    )(fn)
+
+
+async def _aretry_completion(fn, num_retries: int):
+    async for attempt in AsyncRetrying(
+        stop=stop_after_attempt(num_retries + 1),
+        wait=wait_exponential(multiplier=1, min=0),
+        retry=retry_if_exception(_should_retry_exception),
+        reraise=True,
+    ):
+        with attempt:
+            return await fn()
 
 
 def _get_stream_completion_fn(
@@ -323,12 +352,16 @@ def _get_stream_completion_fn(
         messages = request.pop("messages")
         provider_client = get_provider_client(model)
 
-        response = provider_client.astream_completion(
+        response = provider_client.acompletion(
             model=model,
             messages=messages,
+            stream=True,
+            num_retries=0,
             headers=headers,
             **request,
         )
+        if not hasattr(response, "__aiter__"):
+            response = await response
         chunks = []
         async for raw_chunk in response:
             chunk = StreamChunk(raw_chunk)
@@ -361,12 +394,15 @@ def _completion(request: dict[str, Any], num_retries: int):
         model = request.pop("model")
         messages = request.pop("messages")
         provider_client = get_provider_client(model)
-        return provider_client.completion(
-            model=model,
-            messages=messages,
-            num_retries=num_retries,
-            headers=headers,
-            **request,
+        return _retry_completion(
+            lambda: provider_client.completion(
+                model=model,
+                messages=messages,
+                num_retries=num_retries,
+                headers=headers,
+                **request,
+            ),
+            num_retries,
         )
 
     return stream_completion()
@@ -383,12 +419,15 @@ def _text_completion(request: dict[str, Any], num_retries: int):
     prompt = "\n\n".join([x["content"] for x in messages] + ["BEGIN RESPONSE:"])
 
     provider_client = get_provider_client(model)
-    return provider_client.text_completion(
-        model=model,
-        prompt=prompt,
-        num_retries=num_retries,
-        headers=_add_dspy_identifier_to_headers(headers),
-        **request,
+    return _retry_completion(
+        lambda: provider_client.text_completion(
+            model=model,
+            prompt=prompt,
+            num_retries=num_retries,
+            headers=_add_dspy_identifier_to_headers(headers),
+            **request,
+        ),
+        num_retries,
     )
 
 
@@ -401,12 +440,15 @@ async def _acompletion(request: dict[str, Any], num_retries: int):
         model = request.pop("model")
         messages = request.pop("messages")
         provider_client = get_provider_client(model)
-        return await provider_client.acompletion(
-            model=model,
-            messages=messages,
-            num_retries=num_retries,
-            headers=_add_dspy_identifier_to_headers(headers),
-            **request,
+        return await _aretry_completion(
+            lambda: provider_client.acompletion(
+                model=model,
+                messages=messages,
+                num_retries=num_retries,
+                headers=_add_dspy_identifier_to_headers(headers),
+                **request,
+            ),
+            num_retries,
         )
 
     return await stream_completion()
@@ -423,12 +465,15 @@ async def _atext_completion(request: dict[str, Any], num_retries: int):
     prompt = "\n\n".join([x["content"] for x in messages] + ["BEGIN RESPONSE:"])
 
     provider_client = get_provider_client(model)
-    return await provider_client.atext_completion(
-        model=model,
-        prompt=prompt,
-        num_retries=num_retries,
-        headers=_add_dspy_identifier_to_headers(headers),
-        **request,
+    return await _aretry_completion(
+        lambda: provider_client.atext_completion(
+            model=model,
+            prompt=prompt,
+            num_retries=num_retries,
+            headers=_add_dspy_identifier_to_headers(headers),
+            **request,
+        ),
+        num_retries,
     )
 
 
@@ -440,11 +485,14 @@ def _responses_completion(request: dict[str, Any], num_retries: int):
     model = request.pop("model")
 
     provider_client = get_provider_client(model)
-    return provider_client.responses(
-        model=model,
-        num_retries=num_retries,
-        headers=_add_dspy_identifier_to_headers(headers),
-        **request,
+    return _retry_completion(
+        lambda: provider_client.responses(
+            model=model,
+            num_retries=num_retries,
+            headers=_add_dspy_identifier_to_headers(headers),
+            **request,
+        ),
+        num_retries,
     )
 
 
@@ -456,11 +504,14 @@ async def _aresponses_completion(request: dict[str, Any], num_retries: int):
     model = request.pop("model")
 
     provider_client = get_provider_client(model)
-    return await provider_client.aresponses(
-        model=model,
-        num_retries=num_retries,
-        headers=_add_dspy_identifier_to_headers(headers),
-        **request,
+    return await _aretry_completion(
+        lambda: provider_client.aresponses(
+            model=model,
+            num_retries=num_retries,
+            headers=_add_dspy_identifier_to_headers(headers),
+            **request,
+        ),
+        num_retries,
     )
 
 

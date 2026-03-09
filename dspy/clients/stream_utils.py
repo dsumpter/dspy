@@ -130,28 +130,60 @@ def build_completion_from_chunks(chunks):
     )
 
 
+class _ModelDumpDict(dict):
+    def model_dump(self):
+        def normalize(value):
+            if isinstance(value, dict):
+                normalized = {k: normalize(v) for k, v in value.items()}
+                if "token" in normalized and "logprob" in normalized:
+                    normalized.setdefault("bytes", None)
+                return normalized
+            if isinstance(value, list):
+                return [normalize(item) for item in value]
+            return value
+
+        return normalize(dict(self))
+
+
 class _Message:
     """Minimal message object compatible with OpenAI ChatCompletionMessage."""
 
-    def __init__(self, role="assistant", content=None, tool_calls=None, reasoning_content=None):
+    def __init__(
+        self,
+        role="assistant",
+        content=None,
+        tool_calls=None,
+        reasoning_content=None,
+        provider_specific_fields=None,
+        **kwargs,
+    ):
         self.role = role
         self.content = content
         self.tool_calls = tool_calls
         self.reasoning_content = reasoning_content
-        self.provider_specific_fields = {}
+        self.provider_specific_fields = provider_specific_fields or {}
+        for key, value in kwargs.items():
+            setattr(self, key, value)
 
 
 class _Choice:
     """Minimal choice object compatible with OpenAI ChatCompletion Choice."""
 
-    def __init__(self, index=0, message=None, finish_reason="stop"):
+    def __init__(self, index=0, message=None, finish_reason="stop", **kwargs):
         self.index = index
         self.message = message
         self.finish_reason = finish_reason
+        for key, value in kwargs.items():
+            if key == "logprobs" and isinstance(value, dict):
+                value = _ModelDumpDict(value)
+            setattr(self, key, value)
 
 
 class _Usage:
-    """Dict-compatible usage object matching OpenAI CompletionUsage."""
+    """Dict-compatible usage object matching OpenAI CompletionUsage.
+
+    Supports ``dict(usage)`` so callers can treat it like a mapping.
+    """
 
     def __init__(self, prompt_tokens=0, completion_tokens=0, total_tokens=0, **kwargs):
         self.prompt_tokens = prompt_tokens
@@ -164,6 +196,8 @@ class _Usage:
     def from_raw(cls, raw_usage):
         if raw_usage is None:
             return cls()
+        if hasattr(raw_usage, "model_dump"):
+            return cls(**raw_usage.model_dump())
         if isinstance(raw_usage, dict):
             return cls(**raw_usage)
         return cls(
@@ -172,13 +206,14 @@ class _Usage:
             total_tokens=getattr(raw_usage, "total_tokens", 0) or 0,
         )
 
+    def _as_dict(self):
+        return {k: v for k, v in self.__dict__.items() if not k.startswith("_")}
+
     def __iter__(self):
-        yield "prompt_tokens", self.prompt_tokens
-        yield "completion_tokens", self.completion_tokens
-        yield "total_tokens", self.total_tokens
+        return iter(self._as_dict().items())
 
     def keys(self):
-        return ["prompt_tokens", "completion_tokens", "total_tokens"]
+        return self._as_dict().keys()
 
     def __getitem__(self, key):
         return getattr(self, key)
