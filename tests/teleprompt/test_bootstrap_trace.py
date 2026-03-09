@@ -1,7 +1,7 @@
 from typing import Any
 from unittest import mock
 
-from litellm import Choices, Message, ModelResponse
+from tests.test_utils.mock_lm_types import Choices, Message, ModelResponse
 
 import dspy
 from dspy.primitives.example import Example
@@ -74,7 +74,7 @@ def test_bootstrap_trace_data():
 
     completion_side_effect.call_count = 0
 
-    with mock.patch("litellm.completion", side_effect=completion_side_effect):
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion", side_effect=completion_side_effect):
         # Call bootstrap_trace_data
         results = bootstrap_trace_data(
             program=program,

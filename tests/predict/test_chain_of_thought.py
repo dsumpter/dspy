@@ -1,7 +1,7 @@
 from unittest import mock
 
 import pytest
-from litellm.utils import Choices, Message, ModelResponse
+from tests.test_utils.mock_lm_types import Choices, Message, ModelResponse
 
 import dspy
 from dspy import ChainOfThought
@@ -34,7 +34,7 @@ def test_chain_of_thought_with_native_reasoning():
     lm = dspy.LM(model="anthropic/claude-3-7-sonnet-20250219", cache=False)
     dspy.settings.configure(lm=lm)
 
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.anthropic_client.AnthropicLLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[
                 Choices(
@@ -63,7 +63,7 @@ def test_chain_of_thought_with_manual_reasoning():
     lm = dspy.LM(model="openai/gpt-4o-mini")
     dspy.settings.configure(lm=lm)
 
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[
                 Choices(

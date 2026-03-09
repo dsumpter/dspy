@@ -3,8 +3,7 @@ from unittest import mock
 
 import pydantic
 import pytest
-from litellm import Choices, Message
-from litellm.files.main import ModelResponse
+from tests.test_utils.mock_lm_types import Choices, Message, ModelResponse
 
 import dspy
 from dspy.adapters.baml_adapter import COMMENT_SYMBOL, INDENTATION, BAMLAdapter
@@ -346,7 +345,7 @@ def test_baml_adapter_with_code():
         task: str = dspy.InputField()
         code: dspy.Code = dspy.OutputField()
 
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[Choices(message=Message(content='{"code": "print(\\"Generated code\\")"}'))],
             model="openai/gpt-4o-mini",
@@ -441,7 +440,7 @@ async def test_baml_adapter_async_functionality():
         question: str = dspy.InputField()
         patient: PatientDetails = dspy.OutputField()
 
-    with mock.patch("litellm.acompletion") as mock_acompletion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion") as mock_acompletion:
         mock_acompletion.return_value = ModelResponse(
             choices=[Choices(message=Message(content='{"patient": {"name": "John Doe", "age": 28}}'))],
             model="openai/gpt-4o",

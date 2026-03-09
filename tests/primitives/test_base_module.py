@@ -5,8 +5,7 @@ import threading
 from unittest.mock import patch
 
 import pytest
-from litellm import Choices, Message, ModelResponse
-from litellm.types.utils import Usage
+from tests.test_utils.mock_lm_types import Choices, Message, ModelResponse, Usage
 
 import dspy
 from dspy.primitives.prediction import Prediction
@@ -330,7 +329,7 @@ def test_usage_tracker_in_parallel():
 async def test_usage_tracker_async_parallel():
     program = dspy.Predict("question -> answer")
 
-    with patch("litellm.acompletion") as mock_completion:
+    with patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[Choices(message=Message(content="{'answer': 'Paris'}"))],
             usage=Usage(
@@ -397,7 +396,7 @@ def test_module_history():
         def forward(self, question: str, **kwargs) -> Prediction:
             return self.cot(question=question)
 
-    with patch("litellm.completion") as mock_completion:
+    with patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[
                 Choices(message=Message(content="{'reasoning': 'Paris is the capital of France', 'answer': 'Paris'}"))
@@ -447,7 +446,7 @@ def test_module_history_with_concurrency():
         def forward(self, question: str, **kwargs) -> Prediction:
             return self.cot(question=question)
 
-    with patch("litellm.completion") as mock_completion:
+    with patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[Choices(message=Message(content="{'reasoning': 'N/A', 'answer': 'Holy crab!'}"))],
             model="openai/gpt-4o-mini",
@@ -478,7 +477,7 @@ async def test_module_history_async():
         async def aforward(self, question: str, **kwargs) -> Prediction:
             return await self.cot.acall(question=question)
 
-    with patch("litellm.acompletion") as mock_completion:
+    with patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[
                 Choices(message=Message(content="{'reasoning': 'Paris is the capital of France', 'answer': 'Paris'}"))

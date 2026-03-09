@@ -3,7 +3,6 @@ import logging
 from typing import Any, get_origin
 
 import json_repair
-import litellm
 import pydantic
 import regex
 from pydantic.fields import FieldInfo
@@ -45,18 +44,23 @@ class JSONAdapter(ChatAdapter):
 
     def _json_adapter_call_common(self, lm, lm_kwargs, signature, demos, inputs, call_fn):
         """Common call logic to be used for both sync and async calls."""
-        provider = lm.model.split("/", 1)[0] or "openai"
-        params = litellm.get_supported_openai_params(model=lm.model, custom_llm_provider=provider)
+        from dspy.clients.model_capabilities import get_supported_openai_params, supports_response_schema
 
-        if not params or "response_format" not in params:
+        provider = lm.model.split("/", 1)[0] or "openai"
+        params = get_supported_openai_params(model=lm.model, custom_llm_provider=provider)
+
+        if "response_format" not in params:
             return call_fn(lm, lm_kwargs, signature, demos, inputs)
 
         has_tool_calls = any(field.annotation == ToolCalls for field in signature.output_fields.values())
         # Some models support json mode but not structured outputs
-        # Follows guidance from: https://docs.litellm.ai/docs/completion/json_mode#check-model-support
-        supports_structured_outputs = litellm.supports_response_schema(model=lm.model, custom_llm_provider=provider)
+        supports_structured_outputs = supports_response_schema(model=lm.model, custom_llm_provider=provider)
 
-        if _has_open_ended_mapping(signature) or (not self.use_native_function_calling and has_tool_calls) or not supports_structured_outputs:
+        if (
+            _has_open_ended_mapping(signature)
+            or (not self.use_native_function_calling and has_tool_calls)
+            or not supports_structured_outputs
+        ):
             # We found that structured output mode doesn't work well with dspy.ToolCalls as output field.
             # So we fall back to json mode if native function calling is disabled and ToolCalls is present.
             lm_kwargs["response_format"] = {"type": "json_object"}
@@ -78,12 +82,16 @@ class JSONAdapter(ChatAdapter):
             structured_output_model = _get_structured_outputs_response_format(
                 signature, self.use_native_function_calling
             )
-            lm_kwargs["response_format"] = structured_output_model
-            return super().__call__(lm, lm_kwargs, signature, demos, inputs)
+            return super().__call__(
+                lm,
+                {**lm_kwargs, "response_format": structured_output_model},
+                signature,
+                demos,
+                inputs,
+            )
         except Exception:
             logger.warning("Failed to use structured output format, falling back to JSON mode.")
-            lm_kwargs["response_format"] = {"type": "json_object"}
-            return super().__call__(lm, lm_kwargs, signature, demos, inputs)
+            return super().__call__(lm, {**lm_kwargs, "response_format": {"type": "json_object"}}, signature, demos, inputs)
 
     async def acall(
         self,
@@ -98,13 +106,25 @@ class JSONAdapter(ChatAdapter):
             return await result
 
         try:
-            structured_output_model = _get_structured_outputs_response_format(signature)
-            lm_kwargs["response_format"] = structured_output_model
-            return await super().acall(lm, lm_kwargs, signature, demos, inputs)
+            structured_output_model = _get_structured_outputs_response_format(
+                signature, self.use_native_function_calling
+            )
+            return await super().acall(
+                lm,
+                {**lm_kwargs, "response_format": structured_output_model},
+                signature,
+                demos,
+                inputs,
+            )
         except Exception:
             logger.warning("Failed to use structured output format, falling back to JSON mode.")
-            lm_kwargs["response_format"] = {"type": "json_object"}
-            return await super().acall(lm, lm_kwargs, signature, demos, inputs)
+            return await super().acall(
+                lm,
+                {**lm_kwargs, "response_format": {"type": "json_object"}},
+                signature,
+                demos,
+                inputs,
+            )
 
     def format_field_structure(self, signature: type[Signature]) -> str:
         parts = []

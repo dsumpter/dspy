@@ -1,6 +1,5 @@
 import re
 
-import litellm
 import pytest
 from pydantic import BaseModel
 
@@ -187,7 +186,7 @@ def test_trajectory_truncation():
             )
         elif call_count == 3:
             # The 3rd call raises context window exceeded error
-            raise litellm.ContextWindowExceededError("Context window exceeded", "dummy_model", "dummy_provider")
+            raise dspy.clients.exceptions.ContextWindowExceededError("Context window exceeded")
         else:
             # The 4th call finishes
             return dspy.Prediction(next_thought="Final thought", next_tool_name="finish", next_tool_args={})
@@ -212,7 +211,7 @@ async def test_context_window_exceeded_after_retries():
     react = dspy.ReAct("input_text -> output_text", tools=[echo])
 
     def mock_react(**kwargs):
-        raise litellm.ContextWindowExceededError("Context window exceeded", "dummy_model", "dummy_provider")
+        raise dspy.clients.exceptions.ContextWindowExceededError("Context window exceeded")
 
     # Test sync version
     extract_calls = []
@@ -235,7 +234,7 @@ async def test_context_window_exceeded_after_retries():
     async_extract_calls = []
 
     async def mock_react_async(**kwargs):
-        raise litellm.ContextWindowExceededError("Context window exceeded", "dummy_model", "dummy_provider")
+        raise dspy.clients.exceptions.ContextWindowExceededError("Context window exceeded")
 
     async def mock_extract_async(**kwargs):
         async_extract_calls.append(kwargs)

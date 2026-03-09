@@ -32,7 +32,7 @@ def test_litellm_embedding(cache):
         [0.4, 0.5, 0.6],  # embedding for "world"
     ]
 
-    with patch("litellm.embedding") as mock_litellm:
+    with patch("dspy.clients.providers.openai_client.OpenAILLMProvider.embedding") as mock_litellm:
         # Configure mock to return proper response format.
         mock_litellm.return_value = MockEmbeddingResponse(mock_embeddings)
 
@@ -108,7 +108,7 @@ async def test_async_embedding():
         [0.4, 0.5, 0.6],  # embedding for "world"
     ]
 
-    with patch("litellm.aembedding") as mock_litellm:
+    with patch("dspy.clients.providers.openai_client.OpenAILLMProvider.aembedding") as mock_litellm:
         # Configure mock to return proper response format.
         mock_litellm.return_value = MockEmbeddingResponse(mock_embeddings)
 

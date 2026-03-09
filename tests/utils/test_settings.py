@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 import pytest
-from litellm import Choices, Message, ModelResponse
+from tests.test_utils.mock_lm_types import Choices, Message, ModelResponse
 
 import dspy
 
@@ -68,7 +68,7 @@ def test_dspy_context_with_dspy_parallel():
                 assert dspy.settings.lm.model == lm.model
                 return self.predict(question=question)
 
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[Choices(message=Message(content="[[ ## answer ## ]]\nParis"))],
             model="openai/gpt-4o-mini",
@@ -118,7 +118,7 @@ async def test_dspy_context_with_async_task_group():
     module = MyModule()
 
     with dspy.context(lm=dspy.LM("openai/gpt-4.1", cache=False), adapter=dspy.ChatAdapter()):
-        with mock.patch("litellm.acompletion") as mock_completion:
+        with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.acompletion") as mock_completion:
             mock_completion.return_value = ModelResponse(
                 choices=[Choices(message=Message(content="[[ ## answer ## ]]\nParis"))],
                 model="openai/gpt-4o-mini",

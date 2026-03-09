@@ -1,19 +1,22 @@
 import logging
-import os
 import re
 import threading
 import warnings
 from typing import Any, Literal, cast
 
-import litellm
+import openai
 import pydantic
+from tenacity import AsyncRetrying, Retrying, retry_if_exception, stop_after_attempt, wait_exponential
 from anyio.streams.memory import MemoryObjectSendStream
 from asyncer import syncify
 
 import dspy
 from dspy.clients.cache import request_cache
+from dspy.clients.exceptions import ContextWindowExceededError
 from dspy.clients.openai import OpenAIProvider
 from dspy.clients.provider import Provider, ReinforceJob, TrainingJob
+from dspy.clients.providers import get_provider_client
+from dspy.clients.stream_utils import StreamChunk, build_completion_from_chunks
 from dspy.clients.utils_finetune import TrainDataFormat
 from dspy.dsp.utils.settings import settings
 from dspy.utils.callback import BaseCallback
@@ -49,7 +52,7 @@ class LM(BaseLM):
 
         Args:
             model: The model to use. This should be a string of the form ``"llm_provider/llm_name"``
-                   supported by LiteLLM. For example, ``"openai/gpt-4o"``.
+                   (e.g., ``"openai/gpt-4o"``, ``"anthropic/claude-3-5-sonnet-20241022"``).
             model_type: The type of the model, either ``"chat"`` or ``"text"``.
             temperature: The sampling temperature to use when generating responses.
             max_tokens: The maximum number of tokens to generate per response.
@@ -126,16 +129,9 @@ class LM(BaseLM):
                 ignored_args_for_cache_key=ignored_args_for_cache_key,
             )(completion_fn)
 
-        litellm_cache_args = {"no-cache": True, "no-store": True}
+        return completion_fn
 
-        return completion_fn, litellm_cache_args
-
-    def forward(
-        self,
-        prompt: str | None = None,
-        messages: list[dict[str, Any]] | None = None,
-        **kwargs
-    ):
+    def forward(self, prompt: str | None = None, messages: list[dict[str, Any]] | None = None, **kwargs):
         # Build the request.
         kwargs = dict(kwargs)
         cache = kwargs.pop("cache", self.cache)
@@ -149,17 +145,16 @@ class LM(BaseLM):
             kwargs.pop("rollout_id", None)
 
         if self.model_type == "chat":
-            completion = litellm_completion
+            completion = _completion
         elif self.model_type == "text":
-            completion = litellm_text_completion
+            completion = _text_completion
         elif self.model_type == "responses":
-            completion = litellm_responses_completion
-        completion, litellm_cache_args = self._get_cached_completion_fn(completion, cache)
+            completion = _responses_completion
+        completion = self._get_cached_completion_fn(completion, cache)
 
         results = completion(
             request=dict(model=self.model, messages=messages, **kwargs),
             num_retries=self.num_retries,
-            cache=litellm_cache_args,
         )
 
         self._check_truncation(results)
@@ -187,17 +182,16 @@ class LM(BaseLM):
             kwargs.pop("rollout_id", None)
 
         if self.model_type == "chat":
-            completion = alitellm_completion
+            completion = _acompletion
         elif self.model_type == "text":
-            completion = alitellm_text_completion
+            completion = _atext_completion
         elif self.model_type == "responses":
-            completion = alitellm_responses_completion
-        completion, litellm_cache_args = self._get_cached_completion_fn(completion, cache)
+            completion = _aresponses_completion
+        completion = self._get_cached_completion_fn(completion, cache)
 
         results = await completion(
             request=dict(model=self.model, messages=messages, **kwargs),
             num_retries=self.num_retries,
-            cache=litellm_cache_args,
         )
 
         self._check_truncation(results)
@@ -292,7 +286,13 @@ class LM(BaseLM):
         return {key: getattr(self, key) for key in state_keys} | filtered_kwargs
 
     def _check_truncation(self, results):
-        if self.model_type != "responses" and any(c.finish_reason == "length" for c in results["choices"]):
+        choices = getattr(results, "choices", None)
+        if choices is None:
+            choices = results.get("choices", []) if isinstance(results, dict) else []
+        if self.model_type != "responses" and any(
+            getattr(c, "finish_reason", None) == "length" or (isinstance(c, dict) and c.get("finish_reason") == "length")
+            for c in choices
+        ):
             logger.warning(
                 f"LM response was truncated due to exceeding max_tokens={self.kwargs['max_tokens']}. "
                 "You can inspect the latest LM interactions with `dspy.inspect_history()`. "
@@ -302,9 +302,34 @@ class LM(BaseLM):
             )
 
 
+def _should_retry_exception(exc: Exception) -> bool:
+    if isinstance(exc, ContextWindowExceededError):
+        return False
+    return isinstance(exc, (openai.APIError, TimeoutError, ConnectionError, OSError))
+
+
+def _retry_completion(fn, num_retries: int):
+    return Retrying(
+        stop=stop_after_attempt(num_retries + 1),
+        wait=wait_exponential(multiplier=1, min=0),
+        retry=retry_if_exception(_should_retry_exception),
+        reraise=True,
+    )(fn)
+
+
+async def _aretry_completion(fn, num_retries: int):
+    async for attempt in AsyncRetrying(
+        stop=stop_after_attempt(num_retries + 1),
+        wait=wait_exponential(multiplier=1, min=0),
+        retry=retry_if_exception(_should_retry_exception),
+        reraise=True,
+    ):
+        with attempt:
+            return await fn()
+
+
 def _get_stream_completion_fn(
     request: dict[str, Any],
-    cache_kwargs: dict[str, Any],
     sync=True,
     headers: dict[str, Any] | None = None,
 ):
@@ -321,28 +346,38 @@ def _get_stream_completion_fn(
     if dspy.settings.track_usage:
         request["stream_options"] = {"include_usage": True}
 
-    async def stream_completion(request: dict[str, Any], cache_kwargs: dict[str, Any]):
-        response = await litellm.acompletion(
-            cache=cache_kwargs,
+    async def stream_completion(request: dict[str, Any]):
+        request = dict(request)
+        model = request.pop("model")
+        messages = request.pop("messages")
+        provider_client = get_provider_client(model)
+
+        response = provider_client.acompletion(
+            model=model,
+            messages=messages,
             stream=True,
+            num_retries=0,
             headers=headers,
             **request,
         )
+        if not hasattr(response, "__aiter__"):
+            response = await response
         chunks = []
-        async for chunk in response:
+        async for raw_chunk in response:
+            chunk = StreamChunk(raw_chunk)
             if caller_predict_id:
                 # Add the predict id to the chunk so that the stream listener can identify which predict produces it.
                 chunk.predict_id = caller_predict_id
             chunks.append(chunk)
             await stream.send(chunk)
-        return litellm.stream_chunk_builder(chunks)
+        return build_completion_from_chunks(chunks)
 
     def sync_stream_completion():
         syncified_stream_completion = syncify(stream_completion)
-        return syncified_stream_completion(request, cache_kwargs)
+        return syncified_stream_completion(request)
 
     async def async_stream_completion():
-        return await stream_completion(request, cache_kwargs)
+        return await stream_completion(request)
 
     if sync:
         return sync_stream_completion
@@ -350,129 +385,133 @@ def _get_stream_completion_fn(
         return async_stream_completion
 
 
-def litellm_completion(request: dict[str, Any], num_retries: int, cache: dict[str, Any] | None = None):
-    cache = cache or {"no-cache": True, "no-store": True}
+def _completion(request: dict[str, Any], num_retries: int):
     request = dict(request)
     request.pop("rollout_id", None)
     headers = _add_dspy_identifier_to_headers(request.pop("headers", None))
-    stream_completion = _get_stream_completion_fn(request, cache, sync=True, headers=headers)
+    stream_completion = _get_stream_completion_fn(request, sync=True, headers=headers)
     if stream_completion is None:
-        return litellm.completion(
-            cache=cache,
-            num_retries=num_retries,
-            retry_strategy="exponential_backoff_retry",
-            headers=headers,
-            **request,
+        model = request.pop("model")
+        messages = request.pop("messages")
+        provider_client = get_provider_client(model)
+        return _retry_completion(
+            lambda: provider_client.completion(
+                model=model,
+                messages=messages,
+                num_retries=num_retries,
+                headers=headers,
+                **request,
+            ),
+            num_retries,
         )
 
     return stream_completion()
 
 
-def litellm_text_completion(request: dict[str, Any], num_retries: int, cache: dict[str, Any] | None = None):
-    cache = cache or {"no-cache": True, "no-store": True}
+def _text_completion(request: dict[str, Any], num_retries: int):
     request = dict(request)
     request.pop("rollout_id", None)
     headers = request.pop("headers", None)
-    # Extract the provider and model from the model string.
-    # TODO: Not all the models are in the format of "provider/model"
-    model = request.pop("model").split("/", 1)
-    provider, model = model[0] if len(model) > 1 else "openai", model[-1]
-
-    # Use the API key and base from the request, or from the environment.
-    api_key = request.pop("api_key", None) or os.getenv(f"{provider}_API_KEY")
-    api_base = request.pop("api_base", None) or os.getenv(f"{provider}_API_BASE")
+    model = request.pop("model")
+    messages = request.pop("messages")
 
     # Build the prompt from the messages.
-    prompt = "\n\n".join([x["content"] for x in request.pop("messages")] + ["BEGIN RESPONSE:"])
+    prompt = "\n\n".join([x["content"] for x in messages] + ["BEGIN RESPONSE:"])
 
-    return litellm.text_completion(
-        cache=cache,
-        model=f"text-completion-openai/{model}",
-        api_key=api_key,
-        api_base=api_base,
-        prompt=prompt,
-        num_retries=num_retries,
-        retry_strategy="exponential_backoff_retry",
-        headers=_add_dspy_identifier_to_headers(headers),
-        **request,
+    provider_client = get_provider_client(model)
+    return _retry_completion(
+        lambda: provider_client.text_completion(
+            model=model,
+            prompt=prompt,
+            num_retries=num_retries,
+            headers=_add_dspy_identifier_to_headers(headers),
+            **request,
+        ),
+        num_retries,
     )
 
 
-async def alitellm_completion(request: dict[str, Any], num_retries: int, cache: dict[str, Any] | None = None):
-    cache = cache or {"no-cache": True, "no-store": True}
+async def _acompletion(request: dict[str, Any], num_retries: int):
     request = dict(request)
     request.pop("rollout_id", None)
     headers = request.pop("headers", None)
-    stream_completion = _get_stream_completion_fn(request, cache, sync=False)
+    stream_completion = _get_stream_completion_fn(request, sync=False)
     if stream_completion is None:
-        return await litellm.acompletion(
-            cache=cache,
-            num_retries=num_retries,
-            retry_strategy="exponential_backoff_retry",
-            headers=_add_dspy_identifier_to_headers(headers),
-            **request,
+        model = request.pop("model")
+        messages = request.pop("messages")
+        provider_client = get_provider_client(model)
+        return await _aretry_completion(
+            lambda: provider_client.acompletion(
+                model=model,
+                messages=messages,
+                num_retries=num_retries,
+                headers=_add_dspy_identifier_to_headers(headers),
+                **request,
+            ),
+            num_retries,
         )
 
     return await stream_completion()
 
 
-async def alitellm_text_completion(request: dict[str, Any], num_retries: int, cache: dict[str, Any] | None = None):
-    cache = cache or {"no-cache": True, "no-store": True}
+async def _atext_completion(request: dict[str, Any], num_retries: int):
     request = dict(request)
     request.pop("rollout_id", None)
-    model = request.pop("model").split("/", 1)
     headers = request.pop("headers", None)
-    provider, model = model[0] if len(model) > 1 else "openai", model[-1]
-
-    # Use the API key and base from the request, or from the environment.
-    api_key = request.pop("api_key", None) or os.getenv(f"{provider}_API_KEY")
-    api_base = request.pop("api_base", None) or os.getenv(f"{provider}_API_BASE")
+    model = request.pop("model")
+    messages = request.pop("messages")
 
     # Build the prompt from the messages.
-    prompt = "\n\n".join([x["content"] for x in request.pop("messages")] + ["BEGIN RESPONSE:"])
+    prompt = "\n\n".join([x["content"] for x in messages] + ["BEGIN RESPONSE:"])
 
-    return await litellm.atext_completion(
-        cache=cache,
-        model=f"text-completion-openai/{model}",
-        api_key=api_key,
-        api_base=api_base,
-        prompt=prompt,
-        num_retries=num_retries,
-        retry_strategy="exponential_backoff_retry",
-        headers=_add_dspy_identifier_to_headers(headers),
-        **request,
+    provider_client = get_provider_client(model)
+    return await _aretry_completion(
+        lambda: provider_client.atext_completion(
+            model=model,
+            prompt=prompt,
+            num_retries=num_retries,
+            headers=_add_dspy_identifier_to_headers(headers),
+            **request,
+        ),
+        num_retries,
     )
 
 
-def litellm_responses_completion(request: dict[str, Any], num_retries: int, cache: dict[str, Any] | None = None):
-    cache = cache or {"no-cache": True, "no-store": True}
+def _responses_completion(request: dict[str, Any], num_retries: int):
     request = dict(request)
     request.pop("rollout_id", None)
     headers = request.pop("headers", None)
     request = _convert_chat_request_to_responses_request(request)
+    model = request.pop("model")
 
-    return litellm.responses(
-        cache=cache,
-        num_retries=num_retries,
-        retry_strategy="exponential_backoff_retry",
-        headers=_add_dspy_identifier_to_headers(headers),
-        **request,
+    provider_client = get_provider_client(model)
+    return _retry_completion(
+        lambda: provider_client.responses(
+            model=model,
+            num_retries=num_retries,
+            headers=_add_dspy_identifier_to_headers(headers),
+            **request,
+        ),
+        num_retries,
     )
 
 
-async def alitellm_responses_completion(request: dict[str, Any], num_retries: int, cache: dict[str, Any] | None = None):
-    cache = cache or {"no-cache": True, "no-store": True}
+async def _aresponses_completion(request: dict[str, Any], num_retries: int):
     request = dict(request)
     request.pop("rollout_id", None)
     headers = request.pop("headers", None)
     request = _convert_chat_request_to_responses_request(request)
+    model = request.pop("model")
 
-    return await litellm.aresponses(
-        cache=cache,
-        num_retries=num_retries,
-        retry_strategy="exponential_backoff_retry",
-        headers=_add_dspy_identifier_to_headers(headers),
-        **request,
+    provider_client = get_provider_client(model)
+    return await _aretry_completion(
+        lambda: provider_client.aresponses(
+            model=model,
+            num_retries=num_retries,
+            headers=_add_dspy_identifier_to_headers(headers),
+            **request,
+        ),
+        num_retries,
     )
 
 

@@ -83,10 +83,7 @@ class BaseLM:
 
     @with_callbacks
     def __call__(
-        self,
-        prompt: str | None = None,
-        messages: list[dict[str, Any]] | None = None,
-        **kwargs
+        self, prompt: str | None = None, messages: list[dict[str, Any]] | None = None, **kwargs
     ) -> list[dict[str, Any] | str]:
         response = self.forward(prompt=prompt, messages=messages, **kwargs)
         outputs = self._process_lm_response(response, prompt, messages, **kwargs)
@@ -95,21 +92,13 @@ class BaseLM:
 
     @with_callbacks
     async def acall(
-        self,
-        prompt: str | None = None,
-        messages: list[dict[str, Any]] | None = None,
-        **kwargs
+        self, prompt: str | None = None, messages: list[dict[str, Any]] | None = None, **kwargs
     ) -> list[dict[str, Any] | str]:
         response = await self.aforward(prompt=prompt, messages=messages, **kwargs)
         outputs = self._process_lm_response(response, prompt, messages, **kwargs)
         return outputs
 
-    def forward(
-        self,
-        prompt: str | None = None,
-        messages: list[dict[str, Any]] | None = None,
-        **kwargs
-    ):
+    def forward(self, prompt: str | None = None, messages: list[dict[str, Any]] | None = None, **kwargs):
         """Forward pass for the language model.
 
         Subclasses must implement this method, and the response should be identical to either of the following formats:
@@ -119,12 +108,7 @@ class BaseLM:
         """
         raise NotImplementedError("Subclasses must implement this method.")
 
-    async def aforward(
-        self,
-        prompt: str | None = None,
-        messages: list[dict[str, Any]] | None = None,
-        **kwargs
-    ):
+    async def aforward(self, prompt: str | None = None, messages: list[dict[str, Any]] | None = None, **kwargs):
         """Async forward pass for the language model.
 
         Subclasses must implement this method, and the response should be identical to either of the following formats:
@@ -203,17 +187,26 @@ class BaseLM:
         outputs = []
         for c in response.choices:
             output = {}
-            output["text"] = c.message.content if hasattr(c, "message") else c["text"]
+            message = c.message if hasattr(c, "message") else c.get("message")
 
-            if hasattr(c, "message") and hasattr(c.message, "reasoning_content") and c.message.reasoning_content:
-                output["reasoning_content"] = c.message.reasoning_content
+            if message is not None:
+                output["text"] = message.content if hasattr(message, "content") else message.get("content")
+                reasoning_content = (
+                    message.reasoning_content if hasattr(message, "reasoning_content") else message.get("reasoning_content")
+                )
+                if reasoning_content:
+                    output["reasoning_content"] = reasoning_content
+
+                tool_calls = message.tool_calls if hasattr(message, "tool_calls") else message.get("tool_calls")
+                if tool_calls:
+                    output["tool_calls"] = tool_calls
+            else:
+                output["text"] = c.get("text") if isinstance(c, dict) else c["text"]
 
             if merged_kwargs.get("logprobs"):
-                output["logprobs"] = c.logprobs if hasattr(c, "logprobs") else c["logprobs"]
-            if hasattr(c, "message") and getattr(c.message, "tool_calls", None):
-                output["tool_calls"] = c.message.tool_calls
+                output["logprobs"] = c.logprobs if hasattr(c, "logprobs") else c.get("logprobs")
 
-            # Extract citations from LiteLLM response if available
+            # Extract citations from provider response if available
             citations = self._extract_citations_from_response(c)
             if citations:
                 output["citations"] = citations
@@ -226,8 +219,7 @@ class BaseLM:
         return outputs
 
     def _extract_citations_from_response(self, choice):
-        """Extract citations from LiteLLM response if available.
-        Reference: https://docs.litellm.ai/docs/providers/anthropic#beta-citations-api
+        """Extract citations from provider response if available.
 
         Args:
             choice: The choice object from response.choices
@@ -235,13 +227,20 @@ class BaseLM:
         Returns:
             A list of citation dictionaries or None if no citations found
         """
-        try:
-            # Check for citations in LiteLLM provider_specific_fields
-            citations_data = choice.message.provider_specific_fields.get("citations")
-            if isinstance(citations_data, list):
-                return [citation for citations in citations_data for citation in citations]
-        except Exception:
+        message = choice.message if hasattr(choice, "message") else choice.get("message") if isinstance(choice, dict) else None
+        if message is None:
             return None
+        provider_fields = (
+            getattr(message, "provider_specific_fields", None)
+            if hasattr(message, "provider_specific_fields")
+            else message.get("provider_specific_fields")
+        )
+        if not provider_fields:
+            return None
+        citations_data = provider_fields.get("citations")
+        if isinstance(citations_data, list):
+            return [citation for citations in citations_data for citation in citations]
+        return None
 
     def _process_response(self, response):
         """Process the response of OpenAI Response API and extract outputs.

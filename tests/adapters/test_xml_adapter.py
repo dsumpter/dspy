@@ -3,7 +3,7 @@ from unittest import mock
 
 import pydantic
 import pytest
-from litellm import Choices, Message, ModelResponse
+from tests.test_utils.mock_lm_types import Choices, Message, ModelResponse
 
 import dspy
 from dspy.adapters.chat_adapter import FieldInfoWithName
@@ -249,7 +249,7 @@ def test_xml_adapter_with_code():
         code: dspy.Code = dspy.OutputField()
 
     adapter = dspy.XMLAdapter()
-    with mock.patch("litellm.completion") as mock_completion:
+    with mock.patch("dspy.clients.providers.openai_client.OpenAILLMProvider.completion") as mock_completion:
         mock_completion.return_value = ModelResponse(
             choices=[Choices(message=Message(content='<code>print("Hello, world!")</code>'))],
             model="openai/gpt-4o-mini",
